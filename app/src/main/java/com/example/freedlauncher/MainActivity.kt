@@ -41,7 +41,6 @@ class MainActivity : AppCompatActivity(), LocationListener {
         weatherOverlay = findViewById(R.id.weatherOverlay)
         val container = findViewById<LinearLayout>(R.id.cardsContainer)
         val btnAllApps = findViewById<Button>(R.id.btnAllApps)
-        val btnShade = findViewById<Button>(R.id.btnShade)
         val topBar = findViewById<LinearLayout>(R.id.topBar)
 
         btnShade.setOnClickListener {
