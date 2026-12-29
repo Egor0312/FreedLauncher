@@ -149,24 +149,21 @@ class MainActivity : AppCompatActivity(), LocationListener {
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(24, 24, 24, 24)
-                val params = LinearLayout.LayoutParams(240, 165)
-                params.setMargins(0, 0, 20, 0)
+                setPadding(12, 12, 12, 12)
+                val params = LinearLayout.LayoutParams(190, 145)
+                params.setMargins(0, 0, 16, 0)
                 layoutParams = params
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#99181D24"))
-                    cornerRadius = 28f
-                    setStroke(2, Color.parseColor("#4DFFFFFF"))
-                }
+                setBackgroundColor(Color.TRANSPARENT)
             }
-            val iconView = ImageView(this).apply { layoutParams = LinearLayout.LayoutParams(68, 68) }
+            val iconView = ImageView(this).apply { layoutParams = LinearLayout.LayoutParams(76, 76) }
             val titleView = TextView(this).apply {
                 setTextColor(Color.WHITE)
-                textSize = 16f
+                textSize = 15f
                 gravity = Gravity.CENTER
                 maxLines = 1
+                setShadowLayer(6f, 2f, 2f, Color.BLACK)
                 val p = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                p.topMargin = 12
+                p.topMargin = 10
                 layoutParams = p
             }
 
