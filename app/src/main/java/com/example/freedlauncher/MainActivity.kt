@@ -43,16 +43,6 @@ class MainActivity : AppCompatActivity(), LocationListener {
         val btnAllApps = findViewById<Button>(R.id.btnAllApps)
         val topBar = findViewById<LinearLayout>(R.id.topBar)
 
-        btnShade.setOnClickListener {
-            try {
-                @Suppress("WrongConstant")
-                val statusBarService = getSystemService("statusbar")
-                val statusBarManager = Class.forName("android.app.StatusBarManager")
-                statusBarManager.getMethod("expandNotificationsPanel").invoke(statusBarService)
-            } catch (_: Exception) {
-                startActivity(Intent(Settings.ACTION_SETTINGS))
-            }
-        }
 
         val wallpapers = intArrayOf(
             R.drawable.wallpaper_freed_1,
