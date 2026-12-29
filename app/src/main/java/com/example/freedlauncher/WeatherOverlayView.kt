@@ -1,4 +1,4 @@
-﻿package com.example.freedlauncher
+package com.example.freedlauncher
 
 import android.content.Context
 import android.graphics.*

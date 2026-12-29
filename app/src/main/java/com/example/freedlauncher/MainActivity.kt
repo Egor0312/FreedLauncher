@@ -1,4 +1,4 @@
-﻿package com.example.freedlauncher
+package com.example.freedlauncher
 
 import android.Manifest
 import android.annotation.SuppressLint
