@@ -2,63 +2,58 @@ package com.example.freedlauncher
 
 import android.content.Context
 import android.graphics.*
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
-import org.json.JSONObject
-import java.net.URL
-import kotlin.concurrent.thread
 import kotlin.random.Random
 
 class WeatherOverlayView @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null
 ) : View(context, attrs) {
 
-    enum class WeatherType { CLEAR, CLOUDY, RAIN, SNOW }
     private var currentWeather = WeatherType.CLEAR
+    private var isDay = true
     private val particles = mutableListOf<Particle>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var lastFrameNanos = 0L
 
-    private data class Particle(var x: Float, var y: Float, var speedY: Float, var speedX: Float, var size: Float, var alpha: Int)
+    private data class Particle(var x: Float, var y: Float, val speedY: Float, val speedX: Float, val size: Float, val alpha: Int)
 
-    init { initParticles() }
-
-    fun setWeather(type: WeatherType) {
-        if (currentWeather != type) {
+    fun setWeather(type: WeatherType, daylight: Boolean = true) {
+        if (currentWeather != type || isDay != daylight) {
             currentWeather = type
+            isDay = daylight
             initParticles()
             invalidate()
         }
     }
 
-    fun updateWeatherFromApi(lat: Double, lon: Double) {
-        thread {
-            try {
-                val url = "https://open-meteo.com"
-                val response = URL(url).readText()
-                val code = JSONObject(response).getJSONObject("current_weather").getInt("weathercode")
-                val detected = when (code) {
-                    0, 1 -> WeatherType.CLEAR
-                    2, 3, 45, 48 -> WeatherType.CLOUDY
-                    in 71..77, 85, 86 -> WeatherType.SNOW
-                    else -> WeatherType.RAIN
-                }
-                post { setWeather(detected) }
-            } catch (_: Exception) {}
-        }
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        initParticles()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        lastFrameNanos = 0L
+        if (visibility == VISIBLE) invalidate()
     }
 
     private fun initParticles() {
         particles.clear()
+        lastFrameNanos = 0L
+        if (width <= 0 || height <= 0) return
         val count = when (currentWeather) { WeatherType.RAIN -> 90; WeatherType.SNOW -> 65; else -> 0 }
-        for (i in 0 until count) particles.add(createParticle(true))
+        repeat(count) { particles.add(createParticle(true)) }
     }
 
     private fun createParticle(randomY: Boolean): Particle {
-        val w = if (width > 0) width.toFloat() else 1280f
-        val h = if (height > 0) height.toFloat() else 720f
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val scale = (h / 720f).coerceIn(0.5f, 2f)
         return when (currentWeather) {
-            WeatherType.RAIN -> Particle(Random.nextFloat() * w, if (randomY) Random.nextFloat() * h else -20f, Random.nextFloat() * 14f + 16f, -2.5f, Random.nextFloat() * 12f + 14f, Random.nextInt(90, 170))
-            WeatherType.SNOW -> Particle(Random.nextFloat() * w, if (randomY) Random.nextFloat() * h else -10f, Random.nextFloat() * 2.5f + 1.5f, Random.nextFloat() * 1.6f - 0.8f, Random.nextFloat() * 4f + 3f, Random.nextInt(140, 230))
+            WeatherType.RAIN -> Particle(Random.nextFloat() * w, if (randomY) Random.nextFloat() * h else -20f * scale, (Random.nextFloat() * 14f + 16f) * scale, -2.5f * scale, (Random.nextFloat() * 12f + 14f) * scale, Random.nextInt(90, 170))
+            WeatherType.SNOW -> Particle(Random.nextFloat() * w, if (randomY) Random.nextFloat() * h else -10f * scale, (Random.nextFloat() * 2.5f + 1.5f) * scale, (Random.nextFloat() * 1.6f - 0.8f) * scale, (Random.nextFloat() * 4f + 3f) * scale, Random.nextInt(140, 230))
             else -> Particle(0f, 0f, 0f, 0f, 0f, 0)
         }
     }
@@ -67,33 +62,38 @@ class WeatherOverlayView @JvmOverloads constructor(
         super.onDraw(canvas)
         val w = width.toFloat()
         val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
         when (currentWeather) {
             WeatherType.CLEAR -> {
-                paint.shader = RadialGradient(w * 0.85f, h * 0.15f, w * 0.5f, Color.argb(65, 255, 215, 130), Color.TRANSPARENT, Shader.TileMode.CLAMP)
-                canvas.drawRect(0f, 0f, w, h, paint)
-                paint.shader = null
+                if (isDay) {
+                    paint.alpha = 255
+                    paint.shader = RadialGradient(w * 0.85f, h * 0.15f, w * 0.5f, Color.argb(65, 255, 215, 130), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+                    canvas.drawRect(0f, 0f, w, h, paint)
+                    paint.shader = null
+                }
             }
             WeatherType.CLOUDY -> canvas.drawColor(Color.argb(45, 20, 28, 38))
-            WeatherType.RAIN -> {
-                canvas.drawColor(Color.argb(55, 10, 16, 26))
-                paint.strokeWidth = 2.5f
-                for (p in particles) {
-                    paint.color = Color.argb(p.alpha, 190, 220, 255)
-                    canvas.drawLine(p.x, p.y, p.x + p.speedX, p.y + p.size, paint)
-                    p.x += p.speedX; p.y += p.speedY
-                    if (p.y > h) { val r = createParticle(false); p.x = r.x; p.y = r.y }
+            WeatherType.RAIN, WeatherType.SNOW -> {
+                val now = SystemClock.elapsedRealtimeNanos()
+                val frameScale = if (lastFrameNanos == 0L) 1f else ((now - lastFrameNanos) / 16_666_667f).coerceIn(0f, 3f)
+                lastFrameNanos = now
+                val rain = currentWeather == WeatherType.RAIN
+                canvas.drawColor(if (rain) Color.argb(55, 10, 16, 26) else Color.argb(35, 15, 22, 34))
+                paint.strokeWidth = 2.5f * (h / 720f).coerceIn(0.5f, 2f)
+                for (i in particles.indices) {
+                    val p = particles[i]
+                    if (rain) {
+                        paint.color = Color.argb(p.alpha, 190, 220, 255)
+                        canvas.drawLine(p.x, p.y, p.x + p.speedX, p.y + p.size, paint)
+                    } else {
+                        paint.color = Color.argb(p.alpha, 255, 255, 255)
+                        canvas.drawCircle(p.x, p.y, p.size, paint)
+                    }
+                    p.x += p.speedX * frameScale
+                    p.y += p.speedY * frameScale
+                    if (p.y > h || p.x < -p.size || p.x > w + p.size) particles[i] = createParticle(false)
                 }
-                postInvalidateOnAnimation()
-            }
-            WeatherType.SNOW -> {
-                canvas.drawColor(Color.argb(35, 15, 22, 34))
-                for (p in particles) {
-                    paint.color = Color.argb(p.alpha, 255, 255, 255)
-                    canvas.drawCircle(p.x, p.y, p.size, paint)
-                    p.x += p.speedX; p.y += p.speedY
-                    if (p.y > h) { val r = createParticle(false); p.x = r.x; p.y = r.y }
-                }
-                postInvalidateOnAnimation()
+                if (isShown && windowVisibility == VISIBLE) postInvalidateOnAnimation()
             }
         }
     }

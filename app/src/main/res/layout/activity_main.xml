@@ -36,6 +36,7 @@
         android:paddingTop="14dp">
 
         <TextClock
+            android:id="@+id/timeClock"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:format12Hour="HH:mm"
@@ -49,6 +50,7 @@
             android:textStyle="bold" />
 
         <TextClock
+            android:id="@+id/dateClock"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:format12Hour="EEEE, d MMMM"
