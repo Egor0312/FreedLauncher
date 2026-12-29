@@ -10,33 +10,14 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <FrameLayout
-        android:id="@+id/widgetContainer"
-        android:layout_width="360dp"
-        android:layout_height="210dp"
-        android:layout_alignParentStart="true"
-        android:layout_alignParentTop="true"
-        android:layout_marginStart="24dp"
-        android:layout_marginTop="24dp"
-        android:padding="8dp">
-
-        <TextView
-            android:id="@+id/tvAddWidget"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:gravity="center"
-            android:text="+ Нажмите, чтобы добавить\nвиджет (Навигатор / Плеер)"
-            android:textColor="#CCFFFFFF"
-            android:textSize="16sp" />
-    </FrameLayout>
-
     <Button
         android:id="@+id/btnAllApps"
         android:layout_width="wrap_content"
         android:layout_height="52dp"
-        android:layout_alignStart="@id/widgetContainer"
-        android:layout_below="@id/widgetContainer"
-        android:layout_marginTop="14dp"
+        android:layout_alignParentStart="true"
+        android:layout_alignParentTop="true"
+        android:layout_marginStart="24dp"
+        android:layout_marginTop="24dp"
         android:backgroundTint="#99181D24"
         android:paddingHorizontal="24dp"
         android:text="Все приложения"
