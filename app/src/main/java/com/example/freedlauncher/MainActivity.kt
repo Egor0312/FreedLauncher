@@ -2,10 +2,7 @@ package com.example.freedlauncher
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.app.AlertDialog
-import android.appwidget.AppWidgetHost
-import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -19,7 +16,6 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.View
 import android.view.WindowManager
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
@@ -28,15 +24,8 @@ import androidx.core.app.ActivityCompat
 class MainActivity : AppCompatActivity(), LocationListener {
 
     private val cardCount = 6
-    private val appWidgetHostId = 1024
-    private val requestPickAppWidget = 1
-    private val requestCreateAppWidget = 2
     private val requestLocationPermission = 100
 
-    private lateinit var appWidgetManager: AppWidgetManager
-    private lateinit var appWidgetHost: AppWidgetHost
-    private lateinit var widgetContainer: FrameLayout
-    private lateinit var tvAddWidget: TextView
     private lateinit var weatherOverlay: WeatherOverlayView
     private lateinit var locationManager: LocationManager
     private var demoModeIndex = 0
@@ -48,13 +37,8 @@ class MainActivity : AppCompatActivity(), LocationListener {
         window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         window.statusBarColor = Color.TRANSPARENT
 
-        appWidgetManager = AppWidgetManager.getInstance(this)
-        appWidgetHost = AppWidgetHost(this, appWidgetHostId)
-
         val rootLayout = findViewById<RelativeLayout>(R.id.rootLayout)
         weatherOverlay = findViewById(R.id.weatherOverlay)
-        widgetContainer = findViewById(R.id.widgetContainer)
-        tvAddWidget = findViewById(R.id.tvAddWidget)
         val container = findViewById<LinearLayout>(R.id.cardsContainer)
         val btnAllApps = findViewById<Button>(R.id.btnAllApps)
         val btnShade = findViewById<Button>(R.id.btnShade)
@@ -102,7 +86,6 @@ class MainActivity : AppCompatActivity(), LocationListener {
                 setStroke(2, Color.parseColor("#4DFFFFFF"))
             }
         }
-        widgetContainer.background = cardBg()
 
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         findViewById<LinearLayout>(R.id.volumePanel).background = cardBg()
@@ -126,10 +109,8 @@ class MainActivity : AppCompatActivity(), LocationListener {
         findViewById<Button>(R.id.btnPlayPause).setOnClickListener { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
         findViewById<Button>(R.id.btnNextTrack).setOnClickListener { sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }
 
-        tvAddWidget.setOnClickListener { selectWidget() }
         btnAllApps.setOnClickListener { showAppPickerDialog { pkg -> launchApp(pkg) } }
 
-        restoreSavedWidget()
         renderCards(container)
         initGpsWeather()
     }
@@ -156,64 +137,6 @@ class MainActivity : AppCompatActivity(), LocationListener {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == requestLocationPermission && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) startGpsTracking()
-    }
-
-    override fun onStart() { super.onStart(); appWidgetHost.startListening() }
-    override fun onStop() { super.onStop(); appWidgetHost.stopListening() }
-
-    private fun selectWidget() {
-        val appWidgetId = appWidgetHost.allocateAppWidgetId()
-        val pickIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_PICK).apply { putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId) }
-        startActivityForResult(pickIntent, requestPickAppWidget)
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode == Activity.RESULT_OK && data != null) {
-            val appWidgetId = data.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1)
-            if (requestCode == requestPickAppWidget) configureWidget(appWidgetId)
-            else if (requestCode == requestCreateAppWidget) createWidget(appWidgetId)
-        } else if (resultCode == Activity.RESULT_CANCELED && data != null) {
-            val appWidgetId = data.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1)
-            if (appWidgetId != -1) appWidgetHost.deleteAppWidgetId(appWidgetId)
-        }
-    }
-
-    private fun configureWidget(appWidgetId: Int) {
-        val appWidgetInfo = appWidgetManager.getAppWidgetInfo(appWidgetId)
-        if (appWidgetInfo?.configure != null) {
-            val intent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
-                component = appWidgetInfo.configure
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-            }
-            startActivityForResult(intent, requestCreateAppWidget)
-        } else createWidget(appWidgetId)
-    }
-
-    private fun createWidget(appWidgetId: Int) {
-        val appWidgetInfo = appWidgetManager.getAppWidgetInfo(appWidgetId) ?: return
-        val hostView = appWidgetHost.createView(applicationContext, appWidgetId, appWidgetInfo).apply { setAppWidget(appWidgetId, appWidgetInfo) }
-        getSharedPreferences("FreedLauncherPrefs", Context.MODE_PRIVATE).edit().putInt("saved_widget_id", appWidgetId).apply()
-        tvAddWidget.visibility = View.GONE
-        widgetContainer.removeAllViews()
-        widgetContainer.addView(hostView)
-
-        hostView.setOnLongClickListener {
-            AlertDialog.Builder(this).setTitle("Удалить виджет?")
-                .setPositiveButton("Да") { _, _ ->
-                    appWidgetHost.deleteAppWidgetId(appWidgetId)
-                    getSharedPreferences("FreedLauncherPrefs", Context.MODE_PRIVATE).edit().remove("saved_widget_id").apply()
-                    widgetContainer.removeAllViews()
-                    widgetContainer.addView(tvAddWidget)
-                    tvAddWidget.visibility = View.VISIBLE
-                }.setNegativeButton("Отмена", null).show()
-            true
-        }
-    }
-
-    private fun restoreSavedWidget() {
-        val savedId = getSharedPreferences("FreedLauncherPrefs", Context.MODE_PRIVATE).getInt("saved_widget_id", -1)
-        if (savedId != -1 && appWidgetManager.getAppWidgetInfo(savedId) != null) createWidget(savedId)
     }
 
     private fun renderCards(container: LinearLayout) {
