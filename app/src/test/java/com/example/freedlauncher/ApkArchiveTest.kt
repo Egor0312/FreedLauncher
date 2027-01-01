@@ -14,6 +14,10 @@ class ApkArchiveTest {
         assertTrue(ApkArchive.suggested("com.nwd.bt.music", "Музыка", false, false))
         assertTrue(ApkArchive.suggested("example.vendor.audio", "DSP", false, true))
         assertFalse(ApkArchive.suggested("example.notes", "Заметки", false, true))
+        assertFalse(ApkArchive.suggested("android", "Система Android", true, false))
+        assertFalse(ApkArchive.suggested("com.google.android.gms", "Google Play", true, true))
+        assertTrue(ApkArchive.suggested("com.nwd.kernel", "KernelService", false, false))
+        assertTrue(ApkArchive.suggested("com.nwd.setting.service", "CarkitSettingService", false, false))
     }
 
     @Test fun namesBaseAndSplitsSeparatelyWithoutTraversal() {

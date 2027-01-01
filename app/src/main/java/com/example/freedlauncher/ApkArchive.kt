@@ -12,6 +12,11 @@ internal object ApkArchive {
     fun suggested(packageName: String, label: String, isHome: Boolean, launchable: Boolean): Boolean {
         val pkg = packageName.lowercase(Locale.ROOT)
         val name = label.lowercase(Locale.ROOT)
+        // HOME queries can include OS setup/Google services rather than real launcher apps.
+        if (pkg in setOf("android", "com.android.managedprovisioning", "com.google.android.gms",
+                "com.android.systemui", "com.android.settings", "com.android.bluetooth")) return false
+        if (pkg in setOf("com.nwd.kernel", "com.nwd.setting.service", "com.nwd.android.phone",
+                "com.bt.bc03", "com.nwd.android.music.ui", "com.android.car.setting")) return true
         val vendorBluetooth = pkg.contains(".bt.music") || pkg.contains(".btmusic") ||
             pkg.contains(".btaudio") || pkg.startsWith("com.nwd.bt")
         val audioLabel = name.contains("bluetooth") || name.contains("bt music") ||

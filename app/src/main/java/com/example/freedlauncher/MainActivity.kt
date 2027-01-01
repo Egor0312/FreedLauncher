@@ -218,6 +218,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
 
     override fun onResume() {
         super.onResume()
+        if (::mediaControls.isInitialized) mediaControls.connect()
         renderCards()
     }
 
@@ -346,7 +347,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
 
     private fun showLauncherSettings() {
         val options = arrayOf("Извлечь APK на флешку", "Выбрать главный экран Android",
-            "Системные настройки Android", "Звук и совместимость Q8")
+            "Системные настройки Android", "Звук и совместимость Q8", "Штатные функции Q8")
         AlertDialog.Builder(this).setTitle("Настройки FreedLauncher")
             .setItems(options) { _, selected ->
                 when (selected) {
@@ -354,7 +355,38 @@ class MainActivity : AppCompatActivity(), LocationListener {
                     1 -> openSystemSettings(Settings.ACTION_HOME_SETTINGS)
                     2 -> openSystemSettings(Settings.ACTION_SETTINGS)
                     3 -> showMediaDiagnostics()
+                    4 -> showNativeFunctions()
                 }
+            }.setNegativeButton("Закрыть", null).show()
+    }
+
+    /** Launch the existing vendor activities instead of copying their UI or private settings. */
+    private fun showNativeFunctions() {
+        data class NativeApp(val title: String, val pkg: String, val activity: String? = null)
+        val nativeApps = listOf(
+            NativeApp("Bluetooth-аудио", "com.nwd.bt.music", "com.nwd.bt.music.home_horizontalActivity"),
+            NativeApp("DSP / эквалайзер", "com.nwd.audioset", "com.nwd.audioset.home_horizontalActivity"),
+            NativeApp("Аудиоплеер", "com.nwd.android.music.ui", "com.nwd.android.music.ui.home_horizontalActivity"),
+            NativeApp("Радио", "com.nwd.radio"),
+            NativeApp("Настройки магнитолы", "com.android.car.setting"),
+            NativeApp("Обучение кнопок руля (на стоянке)", "com.android.launcher", "com.nwd.wheel.learning.MainActivity")
+        )
+        val available = nativeApps.mapNotNull { item ->
+            val component = item.activity?.let { ComponentName(item.pkg, it) }
+                ?: packageManager.getLaunchIntentForPackage(item.pkg)?.component
+            if (component == null) null else {
+                val info = runCatching { packageManager.getActivityInfo(component, 0) }.getOrNull()
+                if (info != null && info.exported && info.enabled && info.applicationInfo.enabled)
+                    item.title to component else null
+            }
+        }
+        if (available.isEmpty()) {
+            Toast.makeText(this, "Штатные приложения Q8 не найдены", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this).setTitle("Штатные функции Q8")
+            .setItems(available.map { it.first }.toTypedArray()) { _, index ->
+                if (launchComponent(available[index].second)) hideAppDrawer()
             }.setNegativeButton("Закрыть", null).show()
     }
 
@@ -376,14 +408,22 @@ class MainActivity : AppCompatActivity(), LocationListener {
             setPadding(dp(20), dp(12), dp(20), dp(12))
         }
         content.addView(TextView(this).apply {
-            text = "Проверяйте на стоянке. Для прямого управления Яндекс Музыкой и другими плеерами разрешите доступ к уведомлениям Freed Launcher. " +
-                "Лаунчер использует его только для поиска медиасессий и не читает содержимое уведомлений. " +
-                "Если громкость Android меняется, но звук не меняется, возможно, усилитель управляется отдельно прошивкой Q8."
+            text = if (mediaControls.q8Supported)
+                "Проверяйте на стоянке. Для этой сборки доступны штатные команды Bluetooth и усилителя Q8. " +
+                    "Начните с режима штатных кнопок; если звука нет, попробуйте службу усилителя. " +
+                    "Доступ к уведомлениям нужен только для обычных Android-плееров."
+            else "Проверяйте на стоянке. Для управления Android-плеерами разрешите доступ к уведомлениям Freed Launcher. " +
+                "Лаунчер использует его только для поиска медиасессий. Штатные команды Q8 на другой прошивке отключены."
             textSize = 14f
+        })
+        if (mediaControls.q8Supported) content.addView(CheckBox(this).apply {
+            text = "Управлять штатным Bluetooth-аудио Q8"
+            isChecked = mediaControls.useQ8Bluetooth
+            setOnCheckedChangeListener { _, checked -> mediaControls.useQ8Bluetooth = checked }
         })
         content.addView(RadioGroup(this).apply {
             orientation = RadioGroup.VERTICAL
-            for (mode in VolumeMode.values()) {
+            for (mode in mediaControls.availableVolumeModes()) {
                 val option = RadioButton(this@MainActivity).apply {
                     id = View.generateViewId()
                     text = mode.label

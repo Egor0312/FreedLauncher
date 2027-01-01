@@ -13,6 +13,8 @@ internal enum class TransportAction { PREVIOUS, NEXT, PLAY, PAUSE, MEDIA_KEY }
 
 internal enum class VolumeCommand { RAISE, LOWER, TOGGLE_MUTE }
 internal enum class VolumeMode(val label: String) {
+    Q8_KEYS("Q8 — штатные кнопки громкости"),
+    Q8_SERVICE("Q8 — служба усилителя (альтернативно)"),
     AUTO("Автоматически (активный плеер / Android)"),
     MEDIA_STREAM("Медиапоток Android"),
     SYSTEM("Системный регулятор (при воспроизведении музыки)")

@@ -15,7 +15,7 @@ import android.view.KeyEvent
 import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
 
-/** Public Android interfaces only. No undocumented MCU broadcasts or root commands. */
+/** Standard Android control plus the audio-only interfaces verified for the supplied Q8 firmware. */
 internal class MediaControls(context: Context) {
     private val app = context.applicationContext
     private val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -23,16 +23,37 @@ internal class MediaControls(context: Context) {
     private val listener = ComponentName(app, MediaAccessService::class.java)
     private val prefs = app.getSharedPreferences("FreedLauncherPrefs", Context.MODE_PRIVATE)
     private val handler = Handler(Looper.getMainLooper())
+    private val q8 = Q8MediaBridge(app)
+    val q8Supported get() = q8.supported
+    private var closed = false
     private var toast: Toast? = null
     private var volumeSequence = 0
     private var lastMedia = "—"
     private var lastVolume = "—"
     private var lastHintTime = -60_000L
 
+    // On the first upgrade on this measured firmware, use its native volume buttons.
+    // Once the user chooses a mode it remains selected on subsequent starts.
     var volumeMode: VolumeMode
-        get() = VolumeMode.values().firstOrNull { it.name == prefs.getString("audio_volume_mode", null) }
-            ?: VolumeMode.AUTO
-        set(value) { prefs.edit().putString("audio_volume_mode", value.name).apply() }
+        get() {
+            val saved = prefs.getString("audio_volume_mode_v2", null)
+                ?: if (q8Supported) VolumeMode.Q8_KEYS.name else prefs.getString("audio_volume_mode", null)
+            return availableVolumeModes().firstOrNull { it.name == saved } ?: VolumeMode.AUTO
+        }
+        set(value) {
+            if (value in availableVolumeModes()) prefs.edit().putString("audio_volume_mode_v2", value.name)
+                .putString("audio_volume_mode", value.name).apply()
+        }
+
+    var useQ8Bluetooth: Boolean
+        get() = q8Supported && prefs.getBoolean("q8_bluetooth_direct", true)
+        set(value) { prefs.edit().putBoolean("q8_bluetooth_direct", value).apply() }
+
+    fun availableVolumeModes(): List<VolumeMode> = VolumeMode.values().filter {
+        q8Supported || it != VolumeMode.Q8_KEYS && it != VolumeMode.Q8_SERVICE
+    }
+
+    fun connect() { if (q8Supported) q8.connect() }
 
     fun hasMediaAccess() = NotificationManagerCompat.getEnabledListenerPackages(app).contains(app.packageName)
 
@@ -55,6 +76,33 @@ internal class MediaControls(context: Context) {
     }
 
     fun send(command: MediaCommand) {
+        // Playing Android sessions retain priority. A connected OEM Bluetooth player has no
+        // Android MediaSession on this unit; use its own transport in that case.
+        val androidPlaying = runCatching {
+            selectedSession()?.playbackState?.state?.let { MediaControlPolicy.sessionPriority(it) <= 1 } == true
+        }.getOrDefault(false)
+        if (!useQ8Bluetooth || androidPlaying) {
+            sendAndroid(command)
+            return
+        }
+        lastMedia = "${command.name}: Q8 Bluetooth, проверка…"
+        q8.sendBluetooth(command) { result, detail ->
+            when (result) {
+                Q8MediaBridge.MediaResult.NO_CONNECTION, Q8MediaBridge.MediaResult.NOT_AVAILABLE -> {
+                    // Nothing was dispatched to the vendor service; Android can handle a local player.
+                    sendAndroid(command)
+                    lastMedia = "Q8: $detail; $lastMedia"
+                }
+                else -> {
+                    lastMedia = "${command.name}: $detail"
+                    if (result != Q8MediaBridge.MediaResult.SENT)
+                        hint("Команда Bluetooth не подтверждена. Откройте диагностику.")
+                }
+            }
+        }
+    }
+
+    private fun sendAndroid(command: MediaCommand) {
         try {
             val controller = selectedSession()
             if (controller != null) {
@@ -120,6 +168,10 @@ internal class MediaControls(context: Context) {
     fun volume(command: VolumeCommand) {
         val sequence = ++volumeSequence
         try {
+            if (q8Supported && (volumeMode == VolumeMode.Q8_KEYS || volumeMode == VolumeMode.Q8_SERVICE)) {
+                volumeQ8(sequence, command)
+                return
+            }
             val controller = selectedSession()
             val playback = controller?.playbackInfo
             if (controller != null && playback != null && playback.playbackType == MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE) {
@@ -181,6 +233,28 @@ internal class MediaControls(context: Context) {
         }
     }
 
+    private fun volumeQ8(sequence: Int, command: VolumeCommand) {
+        val before = q8.hardwareVolume()
+        fun verify(route: String) {
+            if (closed || sequence != volumeSequence) return
+            lastVolume = "${command.name}: $route; до: $before; проверка…"
+            handler.postDelayed({
+                if (closed || volumeSequence != sequence) return@postDelayed
+                val after = q8.hardwareVolume()
+                lastVolume = "${command.name}: $route; MCU $before → $after"
+                val hasReadableLevel = before.current != null && after.current != null
+                val atLimit = command == VolumeCommand.RAISE && before.current != null && before.current == before.maximum ||
+                    command == VolumeCommand.LOWER && before.current == 0
+                if (hasReadableLevel && before == after && !atLimit)
+                    hint("Q8 не подтвердила изменение. Если звук не изменился, попробуйте другой режим громкости.")
+            }, 500L)
+        }
+        if (volumeMode == VolumeMode.Q8_SERVICE) {
+            lastVolume = "${command.name}: Q8 SettingFeature, проверка…"
+            q8.sendVolumeService(command, ::verify)
+        } else verify(q8.sendVolumeKey(command))
+    }
+
     /** A local report without notification contents, track titles, identifiers or GPS data. */
     fun diagnostics(widthPx: Int, heightPx: Int, densityDpi: Int): String = buildString {
         val am = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
@@ -192,6 +266,8 @@ internal class MediaControls(context: Context) {
         appendLine("RAM: ${memory.totalMem / 1024 / 1024} МБ, lowRAM=${am.isLowRamDevice}")
         appendLine("Доступ к медиасессиям: ${if (hasMediaAccess()) "да" else "нет"}")
         appendLine("Режим громкости: ${volumeMode.label}")
+        appendLine("Прямое управление BT Q8: ${if (useQ8Bluetooth) "включено" else "выключено"}")
+        appendLine(q8.diagnostics())
         try {
             appendLine("Android MUSIC: ${localVolume()}, fixed=${audio.isVolumeFixed}, active=${audio.isMusicActive}")
         } catch (_: RuntimeException) {
@@ -211,6 +287,8 @@ internal class MediaControls(context: Context) {
     }
 
     fun close() {
+        closed = true
+        q8.close()
         handler.removeCallbacksAndMessages(null)
         toast?.cancel()
     }

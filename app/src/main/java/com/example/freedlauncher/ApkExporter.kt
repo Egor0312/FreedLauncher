@@ -8,6 +8,7 @@ import android.content.pm.ComponentInfo
 import android.content.pm.PackageManager
 import android.content.pm.ProviderInfo
 import android.content.pm.ServiceInfo
+import android.provider.Settings
 import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
@@ -36,9 +37,18 @@ internal class ApkExporter(context: Context) {
     private fun isSystem(info: ApplicationInfo) = info.flags and
         (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
 
+    private fun vendorAudioServices(): List<Pair<String, ServiceInfo>> = listOf(
+        Q8Protocol.BT_ACTION, Q8Protocol.SETTING_ACTION
+    ).flatMap { action ->
+        runCatching { pm.queryIntentServices(Intent(action), PackageManager.MATCH_DISABLED_COMPONENTS) }
+            .getOrDefault(emptyList()).mapNotNull { it.serviceInfo }.filter { isSystem(it.applicationInfo) }
+            .map { action to it }
+    }
+
     fun candidates(): List<Candidate> {
         val homes = packagesFor(Intent.CATEGORY_HOME)
         val launchable = packagesFor(Intent.CATEGORY_LAUNCHER)
+        val vendorAudioPackages = vendorAudioServices().map { it.second.packageName }.toSet()
         val collator = Collator.getInstance()
         return pm.getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS)
             .filter { it.packageName != app.packageName }
@@ -46,7 +56,7 @@ internal class ApkExporter(context: Context) {
                 val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(info.packageName)
                 val home = info.packageName in homes
                 Candidate(info.packageName, label, home, isSystem(info),
-                    ApkArchive.suggested(info.packageName, label, home, info.packageName in launchable))
+                    (info.packageName in vendorAudioPackages || ApkArchive.suggested(info.packageName, label, home, info.packageName in launchable)))
             }.sortedWith { a, b ->
                 if (a.suggested != b.suggested) b.suggested.compareTo(a.suggested)
                 else collator.compare(a.label, b.label).takeIf { it != 0 } ?: a.packageName.compareTo(b.packageName)
@@ -159,6 +169,20 @@ internal class ApkExporter(context: Context) {
                 put("device", JSONObject().put("manufacturer", Build.MANUFACTURER).put("model", Build.MODEL)
                     .put("release", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT).put("build", Build.DISPLAY))
                 put("homeCandidates", JSONArray(catalog.filter { it.home }.map { it.packageName }))
+                put("vendorAudioServices", JSONArray().apply {
+                    vendorAudioServices().forEach { (action, info) ->
+                        put(JSONObject().put("action", action).put("package", info.packageName)
+                            .put("component", info.name).put("exported", info.exported).put("enabled", info.enabled)
+                            .put("permission", info.permission ?: JSONObject.NULL))
+                    }
+                })
+                if (Q8Protocol.supported(Build.MANUFACTURER, Build.MODEL, Build.DISPLAY, Build.VERSION.SDK_INT)) {
+                    put("q8AudioState", JSONObject().apply {
+                        listOf("mcu_system_volume", "mcu_max_volume", "mcu_mute_state").forEach { key ->
+                            put(key, runCatching { Settings.System.getInt(app.contentResolver, key) }.getOrNull() ?: JSONObject.NULL)
+                        }
+                    })
+                }
                 // System package names and labels are sufficient to identify vendor modules; no private app data.
                 put("systemApps", JSONArray().apply { catalog.filter { it.system }.forEach {
                     put(JSONObject().put("package", it.packageName).put("label", it.label).put("suggested", it.suggested))
@@ -166,7 +190,10 @@ internal class ApkExporter(context: Context) {
                 put("selectedPackages", selected)
                 put("freedUiSettings", JSONObject().apply {
                     put("wallpaperIndex", prefs.getInt("wp_index", 0))
-                    put("volumeMode", prefs.getString("audio_volume_mode", "AUTO"))
+                    val matched = Q8Protocol.supported(Build.MANUFACTURER, Build.MODEL, Build.DISPLAY, Build.VERSION.SDK_INT)
+                    put("volumeMode", prefs.getString("audio_volume_mode_v2", null)
+                        ?: if (matched) "Q8_KEYS" else prefs.getString("audio_volume_mode", "AUTO"))
+                    put("q8BluetoothDirect", matched && prefs.getBoolean("q8_bluetooth_direct", true))
                     put("shortcuts", JSONArray().apply { repeat(5) { i ->
                         put(JSONObject().put("slot", i + 1).put("package", prefs.getString("slot_$i", null) ?: JSONObject.NULL)
                             .put("component", prefs.getString("slot_component_$i", null) ?: JSONObject.NULL))
