@@ -102,7 +102,7 @@ internal object LauncherSettingsBackup {
             } else if (pkg.length <= 255 && packagePattern.matches(pkg) && pkg != context.packageName) {
                 edit.putString("slot_$index", pkg)
                 val component = ComponentName.unflattenFromString(slot.optString("component", ""))
-                if (component?.packageName == pkg) edit.putString("slot_component_$index", component.flattenToString())
+                if (component != null && component.packageName == pkg) edit.putString("slot_component_$index", component.flattenToString())
                 else edit.remove("slot_component_$index")
                 count++
             }
