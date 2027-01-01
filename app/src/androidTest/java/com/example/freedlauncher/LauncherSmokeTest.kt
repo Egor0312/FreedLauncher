@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -38,9 +39,12 @@ class LauncherSmokeTest {
                 assertEquals(View.INVISIBLE, controls.visibility)
                 assertTrue(activity.findViewById<View>(R.id.btnDrawerSettings).isClickable)
                 assertNotNull(activity.findViewById<GridView>(R.id.appGrid).adapter)
-                assertTrue(activity.findViewById<View>(R.id.btnDrawerBack).performClick())
+                activity.onBackPressedDispatcher.onBackPressed()
                 assertEquals(View.GONE, drawer.visibility)
                 assertEquals(View.VISIBLE, controls.visibility)
+                activity.onBackPressedDispatcher.onBackPressed()
+                assertFalse(activity.isFinishing)
+                assertFalse(activity.isDestroyed)
                 assertTrue(activity.findViewById<View>(R.id.btnPlayPause).performLongClick())
             }
         }

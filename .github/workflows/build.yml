@@ -1,11 +1,20 @@
 name: Build Freed Launcher APK
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
@@ -14,9 +23,45 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.4'
-      - name: Build Debug APK
-        run: gradle testDebugUnitTest assembleDebug
+      - name: Run unit tests
+        run: gradle testDebugUnitTest
+      - name: Build and verify signed APK
+        shell: bash
+        env:
+          FREED_SIGNING_BUNDLE: ${{ secrets.FREED_SIGNING_BUNDLE }}
+          EXPECTED_CERT: b51a00080e91958f213c30e96335804be778dbbc4fb1b64334171bcfb8ee7cec
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "${FREED_SIGNING_BUNDLE:-}" || "$FREED_SIGNING_BUNDLE" != *:* ]]; then
+            echo "::error::Permanent signing secret is missing; refusing to publish a debug-signed APK."
+            exit 1
+          fi
+          keystore="$(mktemp "$RUNNER_TEMP/freed-XXXXXX.p12")"
+          trap 'rm -f "$keystore"' EXIT
+          export FREED_KEYSTORE_PASSWORD="${FREED_SIGNING_BUNDLE%%:*}"
+          echo "::add-mask::$FREED_KEYSTORE_PASSWORD"
+          printf '%s' "${FREED_SIGNING_BUNDLE#*:}" | base64 --decode > "$keystore"
+          export FREED_KEYSTORE_FILE="$keystore"
+          unset FREED_SIGNING_BUNDLE
+          gradle --no-daemon assembleRelease
+          apk=app/build/outputs/apk/release/app-release.apk
+          # Refuse to publish unsigned APKs or builds with a different certificate.
+          apksigner="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          if [[ ! -x "$apksigner" ]]; then
+            apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          fi
+          "$apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/freed-cert.txt"
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/freed-cert.txt" | tr '[:upper:]' '[:lower:]')"
+          if [[ "$actual" != "$EXPECTED_CERT" ]]; then
+            echo "::error::Unexpected signing certificate; distribution stopped."
+            exit 1
+          fi
+          echo "Verified permanent signing certificate: $actual"
+          mkdir -p dist
+          cp "$apk" dist/FreedLauncher.apk
       - uses: actions/upload-artifact@v4
         with:
           name: FreedLauncher-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: dist/FreedLauncher.apk
+          if-no-files-found: error

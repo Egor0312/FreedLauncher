@@ -2,6 +2,8 @@ package com.example.freedlauncher
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.role.RoleManager
+import android.os.Build
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ActivityNotFoundException
@@ -43,6 +45,9 @@ class MainActivity : AppCompatActivity(), LocationListener {
         private const val TAG = "FreedLauncher"
         private const val CARD_COUNT = 5
         private const val REQUEST_LOCATION_PERMISSION = 100
+        private const val REQUEST_HOME_ROLE = 203
+        private const val REQUEST_RESTORE_PREFS = 204
+        private const val REQUEST_SAVE_PREFS = 205
         private const val WEATHER_REFRESH_MS = 30 * 60 * 1000L
         private const val WEATHER_RETRY_MS = 5 * 60 * 1000L
         private const val WEATHER_CHECK_MS = 60 * 1000L
@@ -58,6 +63,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
     private lateinit var appDrawer: LinearLayout
     private lateinit var appGrid: GridView
     private lateinit var drawerBackCallback: OnBackPressedCallback
+    private val prefsWorker = Executors.newSingleThreadExecutor()
     private lateinit var mediaControls: MediaControls
     private lateinit var apkExportUi: ApkExportUi
     private var drawerSlot: Int? = null
@@ -109,8 +115,11 @@ class MainActivity : AppCompatActivity(), LocationListener {
         apkExportUi = ApkExportUi(this)
         findViewById<Button>(R.id.btnDrawerSettings).setOnClickListener { showLauncherSettings() }
         appGrid.emptyView = findViewById(R.id.drawerEmpty)
-        drawerBackCallback = object : OnBackPressedCallback(false) {
-            override fun handleOnBackPressed() = hideAppDrawer()
+        drawerBackCallback = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                // HOME is the root screen, not an ordinary activity to finish.
+                if (appDrawer.visibility == View.VISIBLE) hideAppDrawer()
+            }
         }
         onBackPressedDispatcher.addCallback(this, drawerBackCallback)
         findViewById<Button>(R.id.btnDrawerBack).setOnClickListener { hideAppDrawer() }
@@ -206,7 +215,16 @@ class MainActivity : AppCompatActivity(), LocationListener {
     @Deprecated("Storage Access Framework result on older head-unit builds")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == ApkExportUi.REQUEST_CREATE_ARCHIVE) apkExportUi.onDestinationResult(resultCode, data)
+        when (requestCode) {
+            ApkExportUi.REQUEST_CREATE_ARCHIVE -> apkExportUi.onDestinationResult(resultCode, data)
+            REQUEST_HOME_ROLE -> Toast.makeText(this, if (isDefaultHome())
+                "FreedLauncher выбран главным экраном Android" else "Android не подтвердил выбор главного экрана",
+                Toast.LENGTH_LONG).show()
+            REQUEST_RESTORE_PREFS, REQUEST_SAVE_PREFS -> if (resultCode == RESULT_OK) data?.data?.let { uri ->
+                if (requestCode == REQUEST_RESTORE_PREFS) restorePrefs(uri)
+                else savePrefs(uri)
+            }
+        }
     }
 
     override fun onStart() {
@@ -246,6 +264,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
     override fun onDestroy() {
         if (::mediaControls.isInitialized) mediaControls.close()
         if (::apkExportUi.isInitialized) apkExportUi.close()
+        prefsWorker.shutdownNow()
         weatherExecutor.shutdownNow()
         weatherHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
@@ -346,18 +365,133 @@ class MainActivity : AppCompatActivity(), LocationListener {
     }
 
     private fun showLauncherSettings() {
-        val options = arrayOf("Извлечь APK на флешку", "Выбрать главный экран Android",
-            "Системные настройки Android", "Звук и совместимость Q8", "Штатные функции Q8")
+        val options = arrayOf("Извлечь APK на флешку", "Главный экран и возврат назад",
+            "Системные настройки Android", "Звук и совместимость Q8", "Штатные функции Q8",
+            "Сохранить настройки FreedLauncher", "Восстановить настройки из ZIP / JSON")
         AlertDialog.Builder(this).setTitle("Настройки FreedLauncher")
             .setItems(options) { _, selected ->
                 when (selected) {
                     0 -> apkExportUi.showAppSelection()
-                    1 -> openSystemSettings(Settings.ACTION_HOME_SETTINGS)
+                    1 -> showHomeSettings()
                     2 -> openSystemSettings(Settings.ACTION_SETTINGS)
                     3 -> showMediaDiagnostics()
                     4 -> showNativeFunctions()
+                    5 -> choosePrefsFile(false)
+                    6 -> choosePrefsFile(true)
                 }
             }.setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun isDefaultHome(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val role = getSystemService(RoleManager::class.java)
+            if (role != null && runCatching { role.isRoleAvailable(RoleManager.ROLE_HOME) }.getOrDefault(false))
+                if (runCatching { role.isRoleHeld(RoleManager.ROLE_HOME) }.getOrDefault(false)) return true
+        }
+        return resolvedHome() == packageName
+    }
+
+    private fun resolvedHome(): String? = runCatching {
+        packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+            PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+    }.getOrNull()
+
+    private fun requestHomeRole() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val role = getSystemService(RoleManager::class.java)
+            if (role != null && runCatching { role.isRoleAvailable(RoleManager.ROLE_HOME) }.getOrDefault(false)) {
+                if (!runCatching { role.isRoleHeld(RoleManager.ROLE_HOME) }.getOrDefault(false)) {
+                    try {
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(role.createRequestRoleIntent(RoleManager.ROLE_HOME), REQUEST_HOME_ROLE)
+                        return
+                    } catch (_: RuntimeException) { /* Older vendor Settings can replace this dialog. */ }
+                }
+            }
+        }
+        openSystemSettings(Settings.ACTION_HOME_SETTINGS)
+    }
+
+    private fun returnToFreed(): Boolean = mediaControls.q8Supported &&
+        getSharedPreferences("FreedLauncherPrefs", Context.MODE_PRIVATE).getBoolean("return_to_freed", true)
+
+    private fun showHomeSettings() {
+        val prefs = getSharedPreferences("FreedLauncherPrefs", Context.MODE_PRIVATE)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+        }
+        content.addView(TextView(this).apply {
+            text = "Главный экран Android: ${if (isDefaultHome()) "FreedLauncher" else "не выбран / другой лаунчер"}\n" +
+                "Системный HOME: ${resolvedHome() ?: "не определён"}\n\n" +
+                "Назад на главном экране не закрывает FreedLauncher. Если прошивка Q8 сама запускает старый лаунчер, приложение не может перехватить управление вне своего окна."
+        })
+        if (mediaControls.q8Supported) content.addView(CheckBox(this).apply {
+            text = "Возврат из обычных приложений в FreedLauncher"
+            isChecked = returnToFreed()
+            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("return_to_freed", checked).apply() }
+        })
+        AlertDialog.Builder(this).setTitle("Главный экран и возврат")
+            .setView(content)
+            .setPositiveButton("Выбрать FreedLauncher") { _, _ -> requestHomeRole() }
+            .setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun choosePrefsFile(restore: Boolean) {
+        val intent = if (restore) Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/json", "application/octet-stream"))
+        } else Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "FreedLauncher-settings.json")
+        }
+        intent.putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, if (restore) REQUEST_RESTORE_PREFS else REQUEST_SAVE_PREFS)
+        } catch (_: RuntimeException) {
+            Toast.makeText(this, "Системный выбор файла недоступен", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun savePrefs(uri: android.net.Uri) {
+        val bytes = LauncherSettingsBackup.snapshot(this, mediaControls.volumeMode, mediaControls.useQ8Bluetooth)
+            .toString(2).toByteArray(Charsets.UTF_8)
+        prefsWorker.execute {
+            val saved = runCatching {
+                val stream = contentResolver.openOutputStream(uri, "w") ?: error("No stream")
+                stream.use { it.write(bytes) }
+            }.isSuccess
+            runOnUiThread { if (!isDestroyed) Toast.makeText(this,
+                if (saved) "Настройки сохранены" else "Не удалось сохранить настройки", Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    private fun restorePrefs(uri: android.net.Uri) {
+        val progress = AlertDialog.Builder(this).setTitle("Чтение настроек")
+            .setMessage("Проверяем архив или JSON…").setCancelable(false).show()
+        prefsWorker.execute {
+            val result = runCatching {
+                val stream = contentResolver.openInputStream(uri) ?: error("No stream")
+                stream.use { LauncherSettingsBackup.read(it) }
+            }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                progress.dismiss()
+                val ui = result.getOrNull()
+                if (ui == null) {
+                    Toast.makeText(this, "Не найдены настройки FreedLauncher в выбранном файле", Toast.LENGTH_LONG).show()
+                } else AlertDialog.Builder(this).setTitle("Восстановить настройки?")
+                    .setMessage("Будут заменены ярлыки, обои и сохранённые параметры FreedLauncher. Другие приложения не изменятся.")
+                    .setPositiveButton("Восстановить") { _, _ ->
+                        runCatching { LauncherSettingsBackup.restore(this, ui, mediaControls.q8Supported) }
+                            .onSuccess { Toast.makeText(this, "Восстановлено ярлыков: $it", Toast.LENGTH_LONG).show(); recreate() }
+                            .onFailure { Toast.makeText(this, "Не удалось восстановить настройки", Toast.LENGTH_LONG).show() }
+                    }.setNegativeButton("Отмена", null).show()
+            }
+        }
     }
 
     /** Launch the existing vendor activities instead of copying their UI or private settings. */
@@ -402,7 +536,9 @@ class MainActivity : AppCompatActivity(), LocationListener {
 
     /** Open only on deliberate long press; no permission prompt while driving. */
     private fun showMediaDiagnostics() {
-        fun report() = mediaControls.diagnostics(rootLayout.width, rootLayout.height, resources.displayMetrics.densityDpi)
+        fun report() = mediaControls.diagnostics(rootLayout.width, rootLayout.height, resources.displayMetrics.densityDpi) +
+            "\nHOME: ${resolvedHome() ?: "не определён"}; Freed по умолчанию: ${isDefaultHome()}" +
+            "\nВозврат в Freed: ${returnToFreed()}"
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(12), dp(20), dp(12))
@@ -609,6 +745,8 @@ class MainActivity : AppCompatActivity(), LocationListener {
         val intent = packageManager.getLaunchIntentForPackage(packageName)
         if (intent != null) {
             try {
+                if (returnToFreed()) intent.flags = intent.flags and
+                    (Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED).inv()
                 startActivity(intent)
                 return
             } catch (e: ActivityNotFoundException) {
@@ -649,7 +787,6 @@ class MainActivity : AppCompatActivity(), LocationListener {
         findViewById<LinearLayout>(R.id.clockGroup).visibility = View.INVISIBLE
         findViewById<LinearLayout>(R.id.rightControls).visibility = View.INVISIBLE
         bottomScroll.visibility = View.INVISIBLE
-        drawerBackCallback.isEnabled = true
     }
 
     private fun hideAppDrawer() {
@@ -659,13 +796,12 @@ class MainActivity : AppCompatActivity(), LocationListener {
         findViewById<LinearLayout>(R.id.clockGroup).visibility = View.VISIBLE
         findViewById<LinearLayout>(R.id.rightControls).visibility = View.VISIBLE
         bottomScroll.visibility = View.VISIBLE
-        drawerBackCallback.isEnabled = false
     }
 
     private fun launchComponent(component: ComponentName): Boolean {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             .setComponent(component)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        if (!returnToFreed()) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         return try {
             startActivity(intent)
             true
