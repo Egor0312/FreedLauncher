@@ -59,6 +59,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
     private lateinit var appGrid: GridView
     private lateinit var drawerBackCallback: OnBackPressedCallback
     private lateinit var mediaControls: MediaControls
+    private lateinit var apkExportUi: ApkExportUi
     private var drawerSlot: Int? = null
 
     private data class LauncherEntry(val component: ComponentName, val label: String, val info: ResolveInfo)
@@ -105,6 +106,8 @@ class MainActivity : AppCompatActivity(), LocationListener {
         bottomScroll = findViewById(R.id.bottomScroll)
         appDrawer = findViewById(R.id.appDrawer)
         appGrid = findViewById(R.id.appGrid)
+        apkExportUi = ApkExportUi(this)
+        findViewById<Button>(R.id.btnDrawerSettings).setOnClickListener { showLauncherSettings() }
         appGrid.emptyView = findViewById(R.id.drawerEmpty)
         drawerBackCallback = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() = hideAppDrawer()
@@ -175,6 +178,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
             findViewById<Button>(id).setOnLongClickListener { showMediaDiagnostics(); true }
         }
         btnAllApps.setOnClickListener { showAppDrawer() }
+        btnAllApps.setOnLongClickListener { showLauncherSettings(); true }
 
         val config = resources.configuration
         configureLayout(config.screenWidthDp.toFloat(), config.screenHeightDp.toFloat())
@@ -197,6 +201,12 @@ class MainActivity : AppCompatActivity(), LocationListener {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (appDrawer.visibility == View.VISIBLE) hideAppDrawer()
+    }
+
+    @Deprecated("Storage Access Framework result on older head-unit builds")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == ApkExportUi.REQUEST_CREATE_ARCHIVE) apkExportUi.onDestinationResult(resultCode, data)
     }
 
     override fun onStart() {
@@ -234,6 +244,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
 
     override fun onDestroy() {
         if (::mediaControls.isInitialized) mediaControls.close()
+        if (::apkExportUi.isInitialized) apkExportUi.close()
         weatherExecutor.shutdownNow()
         weatherHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
@@ -330,6 +341,30 @@ class MainActivity : AppCompatActivity(), LocationListener {
                     }
                 }
             }
+        }
+    }
+
+    private fun showLauncherSettings() {
+        val options = arrayOf("Извлечь APK на флешку", "Выбрать главный экран Android",
+            "Системные настройки Android", "Звук и совместимость Q8")
+        AlertDialog.Builder(this).setTitle("Настройки FreedLauncher")
+            .setItems(options) { _, selected ->
+                when (selected) {
+                    0 -> apkExportUi.showAppSelection()
+                    1 -> openSystemSettings(Settings.ACTION_HOME_SETTINGS)
+                    2 -> openSystemSettings(Settings.ACTION_SETTINGS)
+                    3 -> showMediaDiagnostics()
+                }
+            }.setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun openSystemSettings(action: String) {
+        try {
+            startActivity(Intent(action))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "Эта настройка недоступна в прошивке Q8. Откройте настройки магнитолы вручную.", Toast.LENGTH_LONG).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(this, "Прошивка Q8 не разрешает открыть эту настройку", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -444,6 +479,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
         appGrid.horizontalSpacing = dp(if (compactLayout) 8 else 12)
         appGrid.verticalSpacing = dp(if (compactLayout) 8 else 12)
         findViewById<TextView>(R.id.drawerTitle).textSize = if (compactLayout) 20f else 24f
+        findViewById<Button>(R.id.btnDrawerSettings).textSize = if (compactLayout) 12f else 14f
         (appGrid.adapter as? DrawerAdapter)?.notifyDataSetChanged()
     }
 
@@ -565,6 +601,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
 
     private fun showAppDrawer(slot: Int? = null) {
         drawerSlot = slot
+        findViewById<Button>(R.id.btnDrawerSettings).visibility = if (slot == null) View.VISIBLE else View.GONE
         findViewById<TextView>(R.id.drawerTitle).text = if (slot == null) "Все приложения" else "Выберите приложение"
         appGrid.adapter = DrawerAdapter(queryLauncherEntries())
         appGrid.setSelection(0)
