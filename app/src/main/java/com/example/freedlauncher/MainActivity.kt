@@ -2,11 +2,12 @@ package com.example.freedlauncher
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.location.Location
@@ -21,11 +22,14 @@ import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.*
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import java.text.Collator
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import kotlin.math.roundToInt
@@ -48,6 +52,12 @@ class MainActivity : AppCompatActivity(), LocationListener {
     private lateinit var rootLayout: RelativeLayout
     private lateinit var cardsContainer: LinearLayout
     private lateinit var bottomScroll: HorizontalScrollView
+    private lateinit var appDrawer: LinearLayout
+    private lateinit var appGrid: GridView
+    private lateinit var drawerBackCallback: OnBackPressedCallback
+    private var drawerSlot: Int? = null
+
+    private data class LauncherEntry(val component: ComponentName, val label: String, val info: ResolveInfo)
     private var demoModeIndex = 0
 
     private val weatherHandler = Handler(Looper.getMainLooper())
@@ -89,6 +99,28 @@ class MainActivity : AppCompatActivity(), LocationListener {
         weatherOverlay = findViewById(R.id.weatherOverlay)
         cardsContainer = findViewById(R.id.cardsContainer)
         bottomScroll = findViewById(R.id.bottomScroll)
+        appDrawer = findViewById(R.id.appDrawer)
+        appGrid = findViewById(R.id.appGrid)
+        appGrid.emptyView = findViewById(R.id.drawerEmpty)
+        drawerBackCallback = object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() = hideAppDrawer()
+        }
+        onBackPressedDispatcher.addCallback(this, drawerBackCallback)
+        findViewById<Button>(R.id.btnDrawerBack).setOnClickListener { hideAppDrawer() }
+        appGrid.setOnItemClickListener { parent, _, position, _ ->
+            val entry = parent.getItemAtPosition(position) as? LauncherEntry ?: return@setOnItemClickListener
+            val slot = drawerSlot
+            if (slot != null) {
+                getSharedPreferences("FreedLauncherPrefs", Context.MODE_PRIVATE).edit()
+                    .putString("slot_$slot", entry.component.packageName)
+                    .putString("slot_component_$slot", entry.component.flattenToString())
+                    .apply()
+                hideAppDrawer()
+                renderCards()
+            } else if (launchComponent(entry.component)) {
+                hideAppDrawer()
+            }
+        }
         val btnAllApps = findViewById<Button>(R.id.btnAllApps)
         val topBar = findViewById<LinearLayout>(R.id.topBar)
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -145,7 +177,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
         findViewById<Button>(R.id.btnPrevTrack).setOnClickListener { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }
         findViewById<Button>(R.id.btnPlayPause).setOnClickListener { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
         findViewById<Button>(R.id.btnNextTrack).setOnClickListener { sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }
-        btnAllApps.setOnClickListener { showAppPickerDialog { pkg -> launchApp(pkg) } }
+        btnAllApps.setOnClickListener { showAppDrawer() }
 
         val config = resources.configuration
         configureLayout(config.screenWidthDp.toFloat(), config.screenHeightDp.toFloat())
@@ -163,6 +195,11 @@ class MainActivity : AppCompatActivity(), LocationListener {
                 arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
                 REQUEST_LOCATION_PERMISSION)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (appDrawer.visibility == View.VISIBLE) hideAppDrawer()
     }
 
     override fun onStart() {
@@ -342,7 +379,18 @@ class MainActivity : AppCompatActivity(), LocationListener {
         for (id in intArrayOf(R.id.btnVolMute, R.id.btnPrevTrack, R.id.btnPlayPause, R.id.btnNextTrack)) {
             findViewById<Button>(id).textSize = if (compactLayout) 24f else 30f
         }
+        configureDrawerLayout()
         renderCards()
+    }
+
+    private fun configureDrawerLayout() {
+        val edge = dp(if (compactLayout) 12 else 24)
+        appDrawer.setPadding(edge, edge, edge, edge)
+        appGrid.columnWidth = dp(if (compactLayout) 100 else 136)
+        appGrid.horizontalSpacing = dp(if (compactLayout) 8 else 12)
+        appGrid.verticalSpacing = dp(if (compactLayout) 8 else 12)
+        findViewById<TextView>(R.id.drawerTitle).textSize = if (compactLayout) 20f else 24f
+        (appGrid.adapter as? DrawerAdapter)?.notifyDataSetChanged()
     }
 
     private fun renderCards() {
@@ -361,7 +409,17 @@ class MainActivity : AppCompatActivity(), LocationListener {
         for (i in 0 until CARD_COUNT) {
             val key = "slot_$i"
             val savedPkg = prefs.getString(key, null)
-            val appInfo = savedPkg?.let {
+            val savedComponent = prefs.getString("slot_component_$i", null)
+                ?.let(ComponentName::unflattenFromString)
+                ?.takeIf { it.packageName == savedPkg }
+            val activityInfo = savedComponent?.let {
+                try {
+                    pm.getActivityInfo(it, 0).takeIf { info -> info.exported && info.enabled && info.applicationInfo.enabled }
+                } catch (_: PackageManager.NameNotFoundException) {
+                    null
+                }
+            }
+            val appInfo = if (activityInfo != null) null else savedPkg?.let {
                 try {
                     if (pm.getLaunchIntentForPackage(it) != null) pm.getApplicationInfo(it, 0) else null
                 } catch (_: PackageManager.NameNotFoundException) {
@@ -391,7 +449,10 @@ class MainActivity : AppCompatActivity(), LocationListener {
                 }
             }
 
-            if (appInfo != null) {
+            if (activityInfo != null) {
+                iconView.setImageDrawable(activityInfo.loadIcon(pm))
+                titleView.text = activityInfo.loadLabel(pm)
+            } else if (appInfo != null) {
                 iconView.setImageDrawable(pm.getApplicationIcon(appInfo))
                 titleView.text = pm.getApplicationLabel(appInfo)
             } else {
@@ -400,12 +461,13 @@ class MainActivity : AppCompatActivity(), LocationListener {
             }
 
             fun selectApplication() {
-                showAppPickerDialog { pkg -> prefs.edit().putString(key, pkg).apply(); renderCards() }
+                showAppDrawer(slot = i)
             }
             card.addView(iconView)
             card.addView(titleView)
             card.setOnClickListener {
-                if (savedPkg != null && appInfo != null) launchApp(savedPkg)
+                if (savedComponent != null && activityInfo != null) launchComponent(savedComponent)
+                else if (savedPkg != null && appInfo != null) launchApp(savedPkg)
                 else selectApplication()
             }
             card.setOnLongClickListener { selectApplication(); true }
@@ -429,19 +491,85 @@ class MainActivity : AppCompatActivity(), LocationListener {
         renderCards()
     }
 
-    private fun showAppPickerDialog(onSelected: (String) -> Unit) {
+    /** Query launchable activities, not just package names, to keep all distinct OEM app icons. */
+    private fun queryLauncherEntries(): List<LauncherEntry> {
         val pm = packageManager
-        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
-        val apps = pm.queryIntentActivities(mainIntent, 0)
-            .filter { it.activityInfo.packageName != packageName }
-            .distinctBy { it.activityInfo.packageName }
-            .sortedBy { it.loadLabel(pm).toString().lowercase() }
-        if (apps.isEmpty()) {
-            Toast.makeText(this, "Нет доступных приложений", Toast.LENGTH_SHORT).show()
-            return
+        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val collator = Collator.getInstance(resources.configuration.locales[0])
+        return pm.queryIntentActivities(mainIntent, 0)
+            .filter { it.activityInfo.packageName != packageName && it.activityInfo.exported }
+            .map { info ->
+                val component = ComponentName(info.activityInfo.packageName, info.activityInfo.name)
+                LauncherEntry(component, info.loadLabel(pm).toString().ifBlank { component.packageName }, info)
+            }
+            .distinctBy { it.component }
+            .sortedWith { a, b ->
+                val byLabel = collator.compare(a.label, b.label)
+                if (byLabel != 0) byLabel else a.component.flattenToString().compareTo(b.component.flattenToString())
+            }
+    }
+
+    private fun showAppDrawer(slot: Int? = null) {
+        drawerSlot = slot
+        findViewById<TextView>(R.id.drawerTitle).text = if (slot == null) "Все приложения" else "Выберите приложение"
+        appGrid.adapter = DrawerAdapter(queryLauncherEntries())
+        appGrid.setSelection(0)
+        appDrawer.visibility = View.VISIBLE
+        findViewById<LinearLayout>(R.id.clockGroup).visibility = View.INVISIBLE
+        findViewById<LinearLayout>(R.id.rightControls).visibility = View.INVISIBLE
+        bottomScroll.visibility = View.INVISIBLE
+        drawerBackCallback.isEnabled = true
+    }
+
+    private fun hideAppDrawer() {
+        drawerSlot = null
+        appDrawer.visibility = View.GONE
+        appGrid.adapter = null
+        findViewById<LinearLayout>(R.id.clockGroup).visibility = View.VISIBLE
+        findViewById<LinearLayout>(R.id.rightControls).visibility = View.VISIBLE
+        bottomScroll.visibility = View.VISIBLE
+        drawerBackCallback.isEnabled = false
+    }
+
+    private fun launchComponent(component: ComponentName): Boolean {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .setComponent(component)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return try {
+            startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "Приложение не найдено или недоступно", Toast.LENGTH_SHORT).show()
+            false
+        } catch (_: SecurityException) {
+            Toast.makeText(this, "Не удалось открыть приложение", Toast.LENGTH_SHORT).show()
+            false
         }
-        val names = apps.map { it.loadLabel(pm).toString() }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Выберите приложение")
-            .setItems(names) { _, which -> onSelected(apps[which].activityInfo.packageName) }.show()
+    }
+
+    private inner class DrawerAdapter(private val entries: List<LauncherEntry>) : BaseAdapter() {
+        override fun getCount() = entries.size
+        override fun getItem(position: Int) = entries[position]
+        override fun getItemId(position: Int) = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val view = convertView ?: layoutInflater.inflate(R.layout.item_app_drawer, parent, false)
+            val entry = getItem(position)
+            view.layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(if (compactLayout) 104 else 126))
+            val icon = view.findViewById<ImageView>(R.id.drawerAppIcon)
+            val size = dp(if (compactLayout) 48 else 68)
+            icon.layoutParams = (icon.layoutParams as LinearLayout.LayoutParams).apply {
+                width = size
+                height = size
+            }
+            icon.setImageDrawable(runCatching { entry.info.loadIcon(packageManager) }
+                .getOrElse { packageManager.defaultActivityIcon })
+            view.findViewById<TextView>(R.id.drawerAppLabel).apply {
+                text = entry.label
+                textSize = if (compactLayout) 13f else 15f
+            }
+            return view
+        }
     }
 }
