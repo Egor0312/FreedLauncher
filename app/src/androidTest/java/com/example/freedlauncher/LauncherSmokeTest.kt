@@ -71,6 +71,29 @@ class LauncherSmokeTest {
         }
     }
 
+    @Test fun originalAppearanceRemainsDefaultAndNightIsOptIn() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = ctx.getSharedPreferences("FreedLauncherPrefs", android.content.Context.MODE_PRIVATE)
+        val old = prefs.getString("night_appearance", null)
+        try {
+            prefs.edit().remove("night_appearance").commit()
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    assertEquals(null, activity.findViewById<View>(R.id.rootLayout).backgroundTintList)
+                }
+                prefs.edit().putString("night_appearance", "night").commit()
+                scenario.recreate()
+                scenario.onActivity { activity ->
+                    assertNotNull(activity.findViewById<View>(R.id.rootLayout).backgroundTintList)
+                    assertTrue(activity.findViewById<View>(R.id.btnVolUp).isClickable)
+                }
+            }
+        } finally {
+            if (old == null) prefs.edit().remove("night_appearance").commit()
+            else prefs.edit().putString("night_appearance", old).commit()
+        }
+    }
+
     @Test fun exportsInstalledTestApkWithReportToLocalArchive() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext

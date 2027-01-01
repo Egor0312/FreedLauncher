@@ -16,7 +16,8 @@ internal object ApkArchive {
         if (pkg in setOf("android", "com.android.managedprovisioning", "com.google.android.gms",
                 "com.android.systemui", "com.android.settings", "com.android.bluetooth")) return false
         if (pkg in setOf("com.nwd.kernel", "com.nwd.setting.service", "com.nwd.android.phone",
-                "com.bt.bc03", "com.nwd.android.music.ui", "com.android.car.setting")) return true
+                "com.bt.bc03", "com.nwd.android.music.ui", "com.android.car.setting",
+                "com.nwd.radio", "com.nwd.radio.service")) return true
         val vendorBluetooth = pkg.contains(".bt.music") || pkg.contains(".btmusic") ||
             pkg.contains(".btaudio") || pkg.startsWith("com.nwd.bt")
         val audioLabel = name.contains("bluetooth") || name.contains("bt music") ||

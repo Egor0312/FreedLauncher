@@ -9,6 +9,7 @@ internal object Q8Protocol {
     const val BT_PLAY_CONTROL = 23
     const val BT_IS_PLAYING = 24
     const val BT_IS_AVRCP_CONNECTED = 37
+    const val BT_IS_HFP_CONNECTED = 35
     // Both exported stock launcher and Bluetooth player define the same read-only query.
     const val BT_QUERY_ID3 = 60
     const val BT_ID3_ACTION = "com.bt.ACTION_AVRCP_MUSIC_ID3"

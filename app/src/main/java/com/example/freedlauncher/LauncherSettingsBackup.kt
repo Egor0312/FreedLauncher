@@ -21,6 +21,7 @@ internal object LauncherSettingsBackup {
         val ui = JSONObject().put("wallpaperIndex", prefs.getInt("wp_index", 0))
             .put("volumeMode", volumeMode.name).put("q8BluetoothDirect", q8Bluetooth)
             .put("returnToFreed", prefs.getBoolean("return_to_freed", true))
+            .put("nightAppearance", prefs.getString("night_appearance", "original"))
             .put("shortcuts", JSONArray().apply {
                 repeat(5) { i -> put(JSONObject().put("slot", i + 1)
                     .put("package", prefs.getString("slot_$i", null) ?: JSONObject.NULL)
@@ -90,6 +91,8 @@ internal object LauncherSettingsBackup {
         }
         if (ui.has("q8BluetoothDirect") && q8Supported) edit.putBoolean("q8_bluetooth_direct", ui.optBoolean("q8BluetoothDirect", true))
         if (ui.has("returnToFreed")) edit.putBoolean("return_to_freed", ui.optBoolean("returnToFreed", true))
+        val appearance = ui.optString("nightAppearance")
+        if (appearance in listOf("original", "system", "night")) edit.putString("night_appearance", appearance)
         val slots = ui.getJSONArray("shortcuts")
         var count = 0
         repeat(minOf(slots.length(), 5)) { i ->

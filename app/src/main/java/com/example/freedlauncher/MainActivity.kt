@@ -12,7 +12,11 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
+import android.content.pm.ApplicationInfo
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.PorterDuff
 import android.graphics.drawable.GradientDrawable
 import android.location.Location
 import android.location.LocationListener
@@ -66,6 +70,8 @@ class MainActivity : AppCompatActivity(), LocationListener {
     private val prefsWorker = Executors.newSingleThreadExecutor()
     private lateinit var mediaControls: MediaControls
     private lateinit var nowPlayingMonitor: NowPlayingMonitor
+    private lateinit var radio: Q8RadioBridge
+    private lateinit var radioPanel: Q8RadioPanel
     private lateinit var nowPlayingCard: LinearLayout
     private lateinit var volumeOverlay: LinearLayout
     private var currentTrack: TrackDisplay? = null
@@ -165,10 +171,12 @@ class MainActivity : AppCompatActivity(), LocationListener {
         val prefs = getSharedPreferences("FreedLauncherPrefs", Context.MODE_PRIVATE)
         var currentWpIndex = Math.floorMod(prefs.getInt("wp_index", 0), wallpapers.size)
         rootLayout.setBackgroundResource(wallpapers[currentWpIndex])
+        applyNightAppearance()
 
         topBar.setOnClickListener {
             currentWpIndex = (currentWpIndex + 1) % wallpapers.size
             rootLayout.setBackgroundResource(wallpapers[currentWpIndex])
+            applyNightAppearance()
             prefs.edit().putInt("wp_index", currentWpIndex).apply()
         }
 
@@ -196,7 +204,13 @@ class MainActivity : AppCompatActivity(), LocationListener {
         volumeOverlay = findViewById(R.id.volumeOverlay)
         nowPlayingCard.background = mediaPanelBackground("#B3181D24", 16)
         volumeOverlay.background = mediaPanelBackground("#F011151C", 18)
-        nowPlayingMonitor = NowPlayingMonitor(this, mediaControls, ::renderCurrentTrack)
+        radio = Q8RadioBridge(this)
+        nowPlayingMonitor = NowPlayingMonitor(this, mediaControls, radio, ::renderCurrentTrack)
+        radioPanel = Q8RadioPanel(this, radio, { shown -> nowPlayingMonitor.radioPanelOpen = shown }, ::openNativeRadio)
+        nowPlayingCard.setOnClickListener {
+            if (nowPlayingMonitor.radioIsDisplayed()) radioPanel.show()
+        }
+        nowPlayingCard.isClickable = false
 
         findViewById<Button>(R.id.btnVolUp).setOnClickListener { changeVolume(VolumeCommand.RAISE) }
         findViewById<Button>(R.id.btnVolDown).setOnClickListener { changeVolume(VolumeCommand.LOWER) }
@@ -259,11 +273,13 @@ class MainActivity : AppCompatActivity(), LocationListener {
     override fun onResume() {
         super.onResume()
         if (::mediaControls.isInitialized) mediaControls.connect()
+        applyNightAppearance()
         renderCards()
     }
 
     override fun onStop() {
         started = false
+        radioPanel.close()
         nowPlayingMonitor.stop()
         hideVolumeOverlay()
         weatherHandler.removeCallbacks(weatherRefresh)
@@ -286,7 +302,9 @@ class MainActivity : AppCompatActivity(), LocationListener {
     }
 
     override fun onDestroy() {
+        if (::radioPanel.isInitialized) radioPanel.close()
         if (::nowPlayingMonitor.isInitialized) nowPlayingMonitor.stop()
+        if (::radio.isInitialized) radio.close()
         volumeHandler.removeCallbacksAndMessages(null)
         if (::mediaControls.isInitialized) mediaControls.close()
         if (::apkExportUi.isInitialized) apkExportUi.close()
@@ -520,33 +538,139 @@ class MainActivity : AppCompatActivity(), LocationListener {
         }
     }
 
-    /** Launch the existing vendor activities instead of copying their UI or private settings. */
-    private fun showNativeFunctions() {
-        data class NativeApp(val title: String, val pkg: String, val activity: String? = null)
-        val nativeApps = listOf(
-            NativeApp("Bluetooth-аудио", "com.nwd.bt.music", "com.nwd.bt.music.home_horizontalActivity"),
-            NativeApp("DSP / эквалайзер", "com.nwd.audioset", "com.nwd.audioset.home_horizontalActivity"),
-            NativeApp("Аудиоплеер", "com.nwd.android.music.ui", "com.nwd.android.music.ui.home_horizontalActivity"),
-            NativeApp("Радио", "com.nwd.radio"),
-            NativeApp("Настройки магнитолы", "com.android.car.setting"),
-            NativeApp("Обучение кнопок руля (на стоянке)", "com.android.launcher", "com.nwd.wheel.learning.MainActivity")
-        )
-        val available = nativeApps.mapNotNull { item ->
-            val component = item.activity?.let { ComponentName(item.pkg, it) }
-                ?: packageManager.getLaunchIntentForPackage(item.pkg)?.component
-            if (component == null) null else {
-                val info = runCatching { packageManager.getActivityInfo(component, 0) }.getOrNull()
-                if (info != null && info.exported && info.enabled && info.applicationInfo.enabled)
-                    item.title to component else null
-            }
+    /** Only known packages; open exported accessible activities instead of copying vendor code or
+     * touching privileged settings. Native system services remain installed and authoritative. */
+    private data class NativeApp(val title: String, val pkg: String, val activity: String? = null)
+    private fun nativeApps() = listOf(
+        NativeApp("Bluetooth-аудио", "com.nwd.bt.music", "com.nwd.bt.music.home_horizontalActivity"),
+        NativeApp("Телефон / Hands-free", "com.nwd.android.phone", "com.nwd.android.phone.home_horizontalActivity"),
+        NativeApp("DSP / эквалайзер", "com.nwd.audioset", "com.nwd.audioset.home_horizontalActivity"),
+        NativeApp("Аудиоплеер (USB / память)", "com.nwd.android.music.ui", "com.nwd.android.music.ui.home_horizontalActivity"),
+        NativeApp("Штатное радио", "com.nwd.radio", "com.nwd.radio.home_horizontalActivity"),
+        NativeApp("AV IN", "com.nwd.auxin"),
+        NativeApp("AUX2", "com.nwd.auxin.rear"),
+        NativeApp("GPS-монитор", "com.android.setting.gps.monitor"),
+        NativeApp("Проводник", "com.nwd.filemanager"),
+        NativeApp("Информация об автомобиле", "com.nwd.mycar"),
+        NativeApp("Настройки магнитолы", "com.android.car.setting"),
+        NativeApp("Обучение кнопок руля (на стоянке)", "com.android.launcher", "com.nwd.wheel.learning.MainActivity")
+    )
+
+    private fun nativeComponent(item: NativeApp): ComponentName? {
+        val explicit = item.activity?.let { ComponentName(item.pkg, it) }
+        val fallback = if (item.pkg != "com.android.launcher")
+            runCatching { packageManager.getLaunchIntentForPackage(item.pkg)?.component }.getOrNull() else null
+        return listOfNotNull(explicit, fallback).distinct().firstOrNull { component ->
+            val info = runCatching { packageManager.getActivityInfo(component, 0) }.getOrNull()
+            info != null && component.packageName == item.pkg && info.exported && info.enabled &&
+                info.applicationInfo.enabled &&
+                (info.applicationInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0 &&
+                (info.permission.isNullOrEmpty() || checkSelfPermission(info.permission) == PackageManager.PERMISSION_GRANTED)
         }
-        if (available.isEmpty()) {
-            Toast.makeText(this, "Штатные приложения Q8 не найдены", Toast.LENGTH_SHORT).show()
-            return
+    }
+
+    private fun availableNativeApps(): List<Pair<String, ComponentName>> =
+        nativeApps().mapNotNull { item -> nativeComponent(item)?.let { item.title to it } }
+
+    private fun openNativeRadio() {
+        val item = nativeApps().first { it.pkg == "com.nwd.radio" }
+        val component = nativeComponent(item)
+        if (component != null) {
+            if (launchComponent(component)) hideAppDrawer()
+        } else Toast.makeText(this, "Штатное приложение радио недоступно", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showNativeFunctions() {
+        val available = availableNativeApps()
+        val special = mutableListOf<Pair<String, () -> Unit>>()
+        if (radio.supported) {
+            special.add("Радио: частота, поиск и сохранённые станции" to { radioPanel.show() })
+            special.add("Состояние Q8: звук, Bluetooth и телефон" to { showQ8Status() })
+        }
+        special.add("Дневной / ночной режим FreedLauncher" to { showNightAppearance() })
+        if (available.isNotEmpty())
+            special.add("Назначить штатное приложение на ярлык" to { chooseNativeShortcut(available) })
+        val entries = special + available.map { item ->
+            item.first to { if (launchComponent(item.second)) hideAppDrawer(); Unit }
         }
         AlertDialog.Builder(this).setTitle("Штатные функции Q8")
+            .setItems(entries.map { it.first }.toTypedArray()) { _, index -> entries[index].second() }
+            .setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun chooseNativeShortcut(available: List<Pair<String, ComponentName>>) {
+        AlertDialog.Builder(this).setTitle("Штатное приложение")
             .setItems(available.map { it.first }.toTypedArray()) { _, index ->
-                if (launchComponent(available[index].second)) hideAppDrawer()
+                val item = available[index]
+                val prefs = getSharedPreferences("FreedLauncherPrefs", Context.MODE_PRIVATE)
+                val slots = Array(CARD_COUNT) { i ->
+                    val pkg = prefs.getString("slot_$i", null)
+                    val label = pkg?.let {
+                        runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(it, 0)).toString() }
+                            .getOrNull() ?: it
+                    }
+                    "Слот ${i + 1}" + (label?.let { " — $it" } ?: "")
+                }
+                AlertDialog.Builder(this).setTitle("Выбрать ярлык: ${item.first}")
+                    .setItems(slots) { _, i ->
+                        prefs.edit().putString("slot_$i", item.second.packageName)
+                            .putString("slot_component_$i", item.second.flattenToString()).apply()
+                        hideAppDrawer()
+                        renderCards()
+                    }.setNegativeButton("Отмена", null).show()
+            }.setNegativeButton("Отмена", null).show()
+    }
+
+    private fun showQ8Status() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+        }
+        val state = TextView(this)
+        fun refresh() {
+            val volume = mediaControls.displayVolume()
+            val source = radio.source()
+            state.text = "Профиль: K2401 / Q8\n" +
+                "Уровень звука: " + (volume?.let { "${it.current} / ${it.maximum}" +
+                    (if (it.muted) " (без звука)" else "") } ?: "не сообщён") + "\n" +
+                "Источник: " + when (source) {
+                    Q8RadioPolicy.RADIO_SOURCE -> "Радио"
+                    null -> "не сообщён"
+                    else -> "другой (код $source)"
+                } + "\n\n" + nowPlayingMonitor.diagnostics() +
+                "\n\nДанные только для просмотра. Контакты, номера и вызовы не читаются."
+        }
+        refresh()
+        layout.addView(state)
+        layout.addView(Button(this).apply {
+            text = "Обновить"
+            setOnClickListener { refresh() }
+        })
+        AlertDialog.Builder(this).setTitle("Состояние Q8").setView(layout)
+            .setPositiveButton("Закрыть", null).show()
+    }
+
+    /** Default keeps the approved original wallpaper exactly as before. Night dimming is optional
+     * and affects only wallpaper pixels in our window, never the head-unit backlight, controls or MCU. */
+    private fun applyNightAppearance() {
+        val prefs = getSharedPreferences("FreedLauncherPrefs", Context.MODE_PRIVATE)
+        val mode = prefs.getString("night_appearance", "original")
+        val night = mode == "night" || mode == "system" &&
+            (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        rootLayout.backgroundTintMode = PorterDuff.Mode.SRC_ATOP
+        rootLayout.backgroundTintList = if (night) ColorStateList.valueOf(Color.argb(65, 0, 0, 0)) else null
+    }
+
+    private fun showNightAppearance() {
+        val prefs = getSharedPreferences("FreedLauncherPrefs", Context.MODE_PRIVATE)
+        val modes = arrayOf("original", "system", "night")
+        val labels = arrayOf("Исходный вид (без изменений)", "По дневной / ночной теме Android", "Ночное затемнение обоев")
+        val current = modes.indexOf(prefs.getString("night_appearance", "original")).coerceAtLeast(0)
+        AlertDialog.Builder(this).setTitle("Дневной / ночной режим")
+            .setSingleChoiceItems(labels, current) { dialog, index ->
+                prefs.edit().putString("night_appearance", modes[index]).apply()
+                applyNightAppearance()
+                dialog.dismiss()
             }.setNegativeButton("Закрыть", null).show()
     }
 
@@ -564,7 +688,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
     private fun showMediaDiagnostics() {
         fun report() = mediaControls.diagnostics(rootLayout.width, rootLayout.height, resources.displayMetrics.densityDpi) +
             "\nHOME: ${resolvedHome() ?: "не определён"}; Freed по умолчанию: ${isDefaultHome()}" +
-            "\nВозврат в Freed: ${returnToFreed()}"
+            "\nВозврат в Freed: ${returnToFreed()}" + "\n" + nowPlayingMonitor.diagnostics()
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(12), dp(20), dp(12))
@@ -648,6 +772,8 @@ class MainActivity : AppCompatActivity(), LocationListener {
         }
         val wanted = if (visible) View.VISIBLE else View.GONE
         if (nowPlayingCard.visibility != wanted) nowPlayingCard.visibility = wanted
+        if (::nowPlayingMonitor.isInitialized)
+            nowPlayingCard.isClickable = visible && nowPlayingMonitor.radioIsDisplayed()
     }
 
     private fun changeVolume(command: VolumeCommand) {

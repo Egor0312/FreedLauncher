@@ -38,7 +38,7 @@ internal class ApkExporter(context: Context) {
         (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
 
     private fun vendorAudioServices(): List<Pair<String, ServiceInfo>> = listOf(
-        Q8Protocol.BT_ACTION, Q8Protocol.SETTING_ACTION
+        Q8Protocol.BT_ACTION, Q8Protocol.SETTING_ACTION, Q8RadioPolicy.ACTION
     ).flatMap { action ->
         runCatching { pm.queryIntentServices(Intent(action), PackageManager.MATCH_DISABLED_COMPONENTS) }
             .getOrDefault(emptyList()).mapNotNull { it.serviceInfo }.filter { isSystem(it.applicationInfo) }
@@ -190,6 +190,8 @@ internal class ApkExporter(context: Context) {
                 put("selectedPackages", selected)
                 put("freedUiSettings", JSONObject().apply {
                     put("wallpaperIndex", prefs.getInt("wp_index", 0))
+                    put("returnToFreed", prefs.getBoolean("return_to_freed", true))
+                    put("nightAppearance", prefs.getString("night_appearance", "original"))
                     val matched = Q8Protocol.supported(Build.MANUFACTURER, Build.MODEL, Build.DISPLAY, Build.VERSION.SDK_INT)
                     put("volumeMode", prefs.getString("audio_volume_mode_v2", null)
                         ?: if (matched) "Q8_KEYS" else prefs.getString("audio_volume_mode", "AUTO"))

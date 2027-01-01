@@ -138,7 +138,7 @@ internal class Q8MediaBridge(context: Context) {
         }
     }
 
-    data class BluetoothStatus(val connected: Boolean, val playing: Boolean, val metadataRequested: Boolean)
+    data class BluetoothStatus(val connected: Boolean, val playing: Boolean, val metadataRequested: Boolean, val phoneConnected: Boolean?)
 
     /** Read actual connection/playback and request the ID3 announcement used by the stock widget.
      * Bounded queue, separate from transport; no second command or source switch. */
@@ -155,7 +155,10 @@ internal class Q8MediaBridge(context: Context) {
                         val queried = connected && requestMetadata && runCatching {
                             transact(b, Q8Protocol.BT_DESCRIPTOR, Q8Protocol.BT_QUERY_ID3, intArrayOf()) { Unit }
                         }.isSuccess
-                        BluetoothStatus(connected, playing, queried)
+                        val phone = runCatching {
+                            transact(b, Q8Protocol.BT_DESCRIPTOR, Q8Protocol.BT_IS_HFP_CONNECTED, intArrayOf()) { it.readInt() != 0 }
+                        }.getOrNull()
+                        BluetoothStatus(connected, playing, queried, phone)
                     }
                 } catch (_: Exception) { null }
                 handler.post { if (!closed) done(result) }

@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 internal class NowPlayingMonitor(
     context: Context,
     private val media: MediaControls,
+    private val radio: Q8RadioBridge,
     private val render: (TrackDisplay?) -> Unit
 ) {
     private val app = context.applicationContext
@@ -28,6 +29,29 @@ internal class NowPlayingMonitor(
     private var lastRequestAt = -60_000L
     private var lastQueryAt = -60_000L
     private var readPending = false
+    private var lastRadioRead = -60_000L
+    private var radioPending = false
+    private var radioSnapshot: RadioSnapshot? = null
+    var radioPanelOpen = false
+    private var radioShown = false
+
+    fun radioIsDisplayed(): Boolean = radioShown && radio.active()
+
+    fun diagnostics(): String = buildString {
+        val bt = btStatus
+        appendLine("Bluetooth-аудио: " + when (bt?.connected) {
+            true -> if (bt?.playing == true) "подключено, играет" else "подключено, пауза"
+            false -> "не подключено"
+            null -> "статус недоступен"
+        })
+        appendLine("Hands-free: " + when (bt?.phoneConnected) {
+            true -> "подключено"
+            false -> "не подключено"
+            null -> "статус недоступен"
+        })
+        appendLine("Метаданные BT: " + if (pendingTitle != null || pendingArtist != null) "получены" else "не получены")
+        append("Радио: " + if (radio.active()) radio.status else "не подтверждено как активный источник")
+    }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -77,6 +101,17 @@ internal class NowPlayingMonitor(
                     publish()
                 }
             }
+            if (radio.supported && !radioPanelOpen && !radioPending && now - lastRadioRead >= 3000L) {
+                val token = generation
+                lastRadioRead = now
+                radioPending = true
+                radio.read { snapshot ->
+                    if (!running || generation != token) return@read
+                    radioPending = false
+                    radioSnapshot = snapshot
+                    publish()
+                }
+            }
             handler.postDelayed(this, 1500L)
         }
     }
@@ -87,6 +122,8 @@ internal class NowPlayingMonitor(
         generation++
         lastRequestAt = -60_000L
         lastQueryAt = -60_000L
+        lastRadioRead = -60_000L
+        radio.start()
         if (media.q8Supported) {
             val filter = IntentFilter().apply {
                 addAction(Q8Protocol.BT_ID3_ACTION)
@@ -110,6 +147,10 @@ internal class NowPlayingMonitor(
         if (registered) runCatching { app.unregisterReceiver(receiver) }
         registered = false
         readPending = false
+        radioPending = false
+        radioSnapshot = null
+        radioShown = false
+        radio.stop()
         btStatus = null
         pendingTitle = null
         pendingArtist = null
@@ -122,6 +163,11 @@ internal class NowPlayingMonitor(
         val bluetooth = status?.let {
             MediaDisplayPolicy.track(pendingTitle, pendingArtist, "Bluetooth", it.playing)
         }
-        render(MediaDisplayPolicy.select(android?.first, android?.second == true, bluetooth, status?.playing == true))
+        val selected = MediaDisplayPolicy.select(android?.first, android?.second == true, bluetooth, status?.playing == true)
+        val radioTrack = if (radio.active()) Q8RadioPolicy.display(radioSnapshot) else null
+        // Preserve priority of playing Android / Bluetooth sources, then confirmed active radio
+        // before any paused session. Radio never changes the media command routes.
+        radioShown = android?.second != true && status?.playing != true && radioTrack != null
+        render(if (radioShown) radioTrack else selected)
     }
 }

@@ -18,6 +18,8 @@ class ApkArchiveTest {
         assertFalse(ApkArchive.suggested("com.google.android.gms", "Google Play", true, true))
         assertTrue(ApkArchive.suggested("com.nwd.kernel", "KernelService", false, false))
         assertTrue(ApkArchive.suggested("com.nwd.setting.service", "CarkitSettingService", false, false))
+        assertTrue(ApkArchive.suggested("com.nwd.radio", "Радио", false, true))
+        assertTrue(ApkArchive.suggested("com.nwd.radio.service", "FM_Service", false, false))
     }
 
     @Test fun namesBaseAndSplitsSeparatelyWithoutTraversal() {
