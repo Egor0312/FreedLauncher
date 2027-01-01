@@ -50,6 +50,27 @@ class LauncherSmokeTest {
         }
     }
 
+    @Test fun volumeOverlayIsTemporaryAndDoesNotCoverDrawer() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val overlay = activity.findViewById<View>(R.id.volumeOverlay)
+                assertEquals(View.GONE, overlay.visibility)
+                assertNotNull(activity.findViewById<View>(R.id.nowPlayingCard))
+                assertTrue(activity.findViewById<View>(R.id.btnVolUp).performClick())
+                assertEquals(View.VISIBLE, overlay.visibility)
+            }
+            // Wait off the UI thread so the actual hide timer can run.
+            Thread.sleep(3450L)
+            scenario.onActivity { activity ->
+                assertEquals(View.GONE, activity.findViewById<View>(R.id.volumeOverlay).visibility)
+                assertTrue(activity.findViewById<View>(R.id.btnVolDown).performClick())
+                assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.volumeOverlay).visibility)
+                activity.findViewById<View>(R.id.btnAllApps).performClick()
+                assertEquals(View.GONE, activity.findViewById<View>(R.id.volumeOverlay).visibility)
+            }
+        }
+    }
+
     @Test fun exportsInstalledTestApkWithReportToLocalArchive() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext

@@ -65,6 +65,22 @@ class MainActivity : AppCompatActivity(), LocationListener {
     private lateinit var drawerBackCallback: OnBackPressedCallback
     private val prefsWorker = Executors.newSingleThreadExecutor()
     private lateinit var mediaControls: MediaControls
+    private lateinit var nowPlayingMonitor: NowPlayingMonitor
+    private lateinit var nowPlayingCard: LinearLayout
+    private lateinit var volumeOverlay: LinearLayout
+    private var currentTrack: TrackDisplay? = null
+    private val volumeHandler = Handler(Looper.getMainLooper())
+    private var volumeUntil = 0L
+    private val volumeRefresh = object : Runnable {
+        override fun run() {
+            if (!started || appDrawer.visibility == View.VISIBLE || SystemClock.elapsedRealtime() >= volumeUntil) {
+                hideVolumeOverlay()
+                return
+            }
+            renderVolumeOverlay()
+            volumeHandler.postDelayed(this, 160L)
+        }
+    }
     private lateinit var apkExportUi: ApkExportUi
     private var drawerSlot: Int? = null
 
@@ -176,10 +192,15 @@ class MainActivity : AppCompatActivity(), LocationListener {
         volumeControlStream = AudioManager.STREAM_MUSIC
         mediaControls = MediaControls(this)
         findViewById<LinearLayout>(R.id.rightControls).background = cardBg()
+        nowPlayingCard = findViewById(R.id.nowPlayingCard)
+        volumeOverlay = findViewById(R.id.volumeOverlay)
+        nowPlayingCard.background = mediaPanelBackground("#B3181D24", 16)
+        volumeOverlay.background = mediaPanelBackground("#F011151C", 18)
+        nowPlayingMonitor = NowPlayingMonitor(this, mediaControls, ::renderCurrentTrack)
 
-        findViewById<Button>(R.id.btnVolUp).setOnClickListener { mediaControls.volume(VolumeCommand.RAISE) }
-        findViewById<Button>(R.id.btnVolDown).setOnClickListener { mediaControls.volume(VolumeCommand.LOWER) }
-        findViewById<Button>(R.id.btnVolMute).setOnClickListener { mediaControls.volume(VolumeCommand.TOGGLE_MUTE) }
+        findViewById<Button>(R.id.btnVolUp).setOnClickListener { changeVolume(VolumeCommand.RAISE) }
+        findViewById<Button>(R.id.btnVolDown).setOnClickListener { changeVolume(VolumeCommand.LOWER) }
+        findViewById<Button>(R.id.btnVolMute).setOnClickListener { changeVolume(VolumeCommand.TOGGLE_MUTE) }
         findViewById<Button>(R.id.btnPrevTrack).setOnClickListener { mediaControls.send(MediaCommand.PREVIOUS) }
         findViewById<Button>(R.id.btnPlayPause).setOnClickListener { mediaControls.send(MediaCommand.PLAY_PAUSE) }
         findViewById<Button>(R.id.btnNextTrack).setOnClickListener { mediaControls.send(MediaCommand.NEXT) }
@@ -230,6 +251,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
     override fun onStart() {
         super.onStart()
         started = true
+        nowPlayingMonitor.start()
         startGpsTracking()
         weatherHandler.post(weatherRefresh)
     }
@@ -242,6 +264,8 @@ class MainActivity : AppCompatActivity(), LocationListener {
 
     override fun onStop() {
         started = false
+        nowPlayingMonitor.stop()
+        hideVolumeOverlay()
         weatherHandler.removeCallbacks(weatherRefresh)
         if (trackingLocation) {
             try {
@@ -262,6 +286,8 @@ class MainActivity : AppCompatActivity(), LocationListener {
     }
 
     override fun onDestroy() {
+        if (::nowPlayingMonitor.isInitialized) nowPlayingMonitor.stop()
+        volumeHandler.removeCallbacksAndMessages(null)
         if (::mediaControls.isInitialized) mediaControls.close()
         if (::apkExportUi.isInitialized) apkExportUi.close()
         prefsWorker.shutdownNow()
@@ -602,6 +628,59 @@ class MainActivity : AppCompatActivity(), LocationListener {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
+    private fun mediaPanelBackground(color: String, radius: Int) = GradientDrawable().apply {
+        setColor(Color.parseColor(color))
+        cornerRadius = dp(radius).toFloat()
+        setStroke(dp(1), Color.parseColor("#40FFFFFF"))
+    }
+
+    private fun renderCurrentTrack(track: TrackDisplay?) {
+        currentTrack = track
+        val visible = track != null && layoutHeightDp >= 315f
+        val title = findViewById<TextView>(R.id.nowPlayingTitle)
+        val artist = findViewById<TextView>(R.id.nowPlayingArtist)
+        if (visible && track != null) {
+            if (title.text.toString() != track.title) title.text = track.title
+            if (artist.text.toString() != track.subtitle) artist.text = track.subtitle
+        } else {
+            if (title.text.isNotEmpty()) title.text = ""
+            if (artist.text.isNotEmpty()) artist.text = ""
+        }
+        val wanted = if (visible) View.VISIBLE else View.GONE
+        if (nowPlayingCard.visibility != wanted) nowPlayingCard.visibility = wanted
+    }
+
+    private fun changeVolume(command: VolumeCommand) {
+        // Keep the original route/command exactly once; the overlay merely reads the result.
+        mediaControls.volume(command)
+        if (!started || appDrawer.visibility == View.VISIBLE) return
+        volumeUntil = SystemClock.elapsedRealtime() + MediaDisplayPolicy.VOLUME_VISIBLE_MS
+        volumeHandler.removeCallbacks(volumeRefresh)
+        volumeOverlay.visibility = View.VISIBLE
+        volumeRefresh.run()
+    }
+
+    private fun renderVolumeOverlay() {
+        val reading = mediaControls.displayVolume()
+        val label = findViewById<TextView>(R.id.volumeOverlayLabel)
+        val value = findViewById<TextView>(R.id.volumeOverlayValue)
+        val bar = findViewById<ProgressBar>(R.id.volumeOverlayBar)
+        label.text = when {
+            reading == null -> "Уровень недоступен"
+            reading.muted -> "Без звука"
+            else -> "Громкость"
+        }
+        value.text = reading?.let { "${it.current} / ${it.maximum}" } ?: "—"
+        bar.visibility = if (reading == null) View.INVISIBLE else View.VISIBLE
+        bar.progress = reading?.progress ?: 0
+    }
+
+    private fun hideVolumeOverlay() {
+        volumeUntil = 0L
+        volumeHandler.removeCallbacks(volumeRefresh)
+        if (::volumeOverlay.isInitialized) volumeOverlay.visibility = View.GONE
+    }
+
     /** Keep the clock centered below All Apps and the six controls in a single full-height column. */
     private fun configureLayout(widthDp: Float, heightDp: Float) {
         layoutWidthDp = widthDp
@@ -644,6 +723,28 @@ class MainActivity : AppCompatActivity(), LocationListener {
         for (id in intArrayOf(R.id.btnVolMute, R.id.btnPrevTrack, R.id.btnPlayPause, R.id.btnNextTrack)) {
             findViewById<Button>(id).textSize = if (compactLayout) 24f else 30f
         }
+        nowPlayingCard.layoutParams = (nowPlayingCard.layoutParams as LinearLayout.LayoutParams).apply {
+            height = dp(if (compactLayout) 58 else 78)
+            topMargin = dp(if (compactLayout) 8 else 14)
+        }
+        nowPlayingCard.setPadding(dp(if (compactLayout) 8 else 12), 0, dp(if (compactLayout) 8 else 12), 0)
+        findViewById<TextView>(R.id.nowPlayingNote).apply {
+            textSize = if (compactLayout) 23f else 30f
+            layoutParams = (layoutParams as LinearLayout.LayoutParams).apply { width = dp(if (compactLayout) 27 else 36) }
+        }
+        findViewById<TextView>(R.id.nowPlayingTitle).textSize = if (compactLayout) 15f else 18f
+        findViewById<TextView>(R.id.nowPlayingArtist).textSize = if (compactLayout) 11f else 13f
+        volumeOverlay.layoutParams = (volumeOverlay.layoutParams as RelativeLayout.LayoutParams).apply {
+            val available = (widthDp - controlsWidthDp - controlsEdgeDp - controlsGapDp - edge).toInt().coerceAtLeast(1)
+            width = dp(minOf(if (compactLayout) 235 else 295, available))
+            height = dp(if (compactLayout) 67 else 83)
+            topMargin = dp(edge)
+            marginEnd = dp(controlsGapDp)
+        }
+        volumeOverlay.setPadding(dp(if (compactLayout) 12 else 18), 0, dp(if (compactLayout) 12 else 18), 0)
+        findViewById<TextView>(R.id.volumeOverlayLabel).textSize = if (compactLayout) 13f else 16f
+        findViewById<TextView>(R.id.volumeOverlayValue).textSize = if (compactLayout) 16f else 20f
+        renderCurrentTrack(currentTrack)
         configureDrawerLayout()
         renderCards()
     }
@@ -779,6 +880,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
 
     private fun showAppDrawer(slot: Int? = null) {
         drawerSlot = slot
+        hideVolumeOverlay()
         findViewById<Button>(R.id.btnDrawerSettings).visibility = if (slot == null) View.VISIBLE else View.GONE
         findViewById<TextView>(R.id.drawerTitle).text = if (slot == null) "Все приложения" else "Выберите приложение"
         appGrid.adapter = DrawerAdapter(queryLauncherEntries())

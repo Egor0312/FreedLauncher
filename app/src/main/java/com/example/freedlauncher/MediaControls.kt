@@ -4,6 +4,8 @@ import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.PlaybackState
 import android.media.VolumeProvider
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -69,6 +71,44 @@ internal class MediaControls(context: Context) {
     private fun selectedSession(): MediaController? = activeSessions().minByOrNull {
         MediaControlPolicy.sessionPriority(it.playbackState?.state)
     }
+
+    /** Standard Android session metadata only, never the contents of notifications. */
+    fun androidTrack(): Pair<TrackDisplay, Boolean>? = runCatching {
+        val controller = selectedSession() ?: return@runCatching null
+        val playbackState = controller.playbackState?.state
+        val playing = MediaControlPolicy.sessionPriority(playbackState) <= 1
+        if (!playing && playbackState != PlaybackState.STATE_PAUSED) return@runCatching null
+        val metadata = controller.metadata
+        val title = metadata?.getText(MediaMetadata.METADATA_KEY_TITLE)
+            ?: metadata?.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+        val artist = metadata?.getText(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: metadata?.getText(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+        val source = runCatching {
+            val info = app.packageManager.getApplicationInfo(controller.packageName, 0)
+            MediaDisplayPolicy.clean(app.packageManager.getApplicationLabel(info))
+        }.getOrNull() ?: "Android"
+        MediaDisplayPolicy.track(title, artist, source, playing)?.let { it to playing }
+    }.getOrNull()
+
+    fun readBluetoothStatus(requestMetadata: Boolean, done: (Q8MediaBridge.BluetoothStatus?) -> Unit) {
+        q8.readBluetoothStatus(requestMetadata, done)
+    }
+
+    /** Display the actual selected route's volume, never an inferred Q8 level. */
+    fun displayVolume(): VolumeReading? = runCatching {
+        if (q8Supported && (volumeMode == VolumeMode.Q8_KEYS || volumeMode == VolumeMode.Q8_SERVICE)) {
+            val hw = q8.hardwareVolume()
+            MediaDisplayPolicy.volume(hw.current, hw.maximum, hw.muted == 1, 127)
+        } else {
+            val playback = selectedSession()?.playbackInfo
+            if (playback != null && playback.playbackType == MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE)
+                MediaDisplayPolicy.volume(playback.currentVolume, playback.maxVolume, false)
+            else {
+                val local = localVolume()
+                MediaDisplayPolicy.volume(local.index, local.max, local.muted)
+            }
+        }
+    }.getOrNull()
 
     private fun hint(message: String) {
         toast?.cancel()

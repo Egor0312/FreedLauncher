@@ -17,6 +17,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.SynchronousQueue
 
 /**
  * Narrow audio-only adapter for the exact exported Q8 build.
@@ -29,7 +30,9 @@ internal class Q8MediaBridge(context: Context) {
     val supported = Q8Protocol.supported(Build.MANUFACTURER, Build.MODEL, Build.DISPLAY, Build.VERSION.SDK_INT)
     private val handler = Handler(Looper.getMainLooper())
     private val worker = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue<Runnable>(4))
-    private var closed = false
+    // Independent read-only worker: even a slow metadata query must not block button commands.
+    private val metadataWorker = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, SynchronousQueue<Runnable>())
+    @Volatile private var closed = false
     private val bluetooth = Endpoint(Q8Protocol.BT_ACTION, null, Q8Protocol.BT_DESCRIPTOR)
     private val settings = Endpoint(Q8Protocol.SETTING_ACTION, Q8Protocol.SETTING_PACKAGE, Q8Protocol.SETTING_DESCRIPTOR)
     @Volatile private var btState = "не проверено"
@@ -135,6 +138,31 @@ internal class Q8MediaBridge(context: Context) {
         }
     }
 
+    data class BluetoothStatus(val connected: Boolean, val playing: Boolean, val metadataRequested: Boolean)
+
+    /** Read actual connection/playback and request the ID3 announcement used by the stock widget.
+     * Bounded queue, separate from transport; no second command or source switch. */
+    fun readBluetoothStatus(requestMetadata: Boolean, done: (BluetoothStatus?) -> Unit) {
+        if (!supported || closed) { done(null); return }
+        bluetooth.connect()
+        try {
+            metadataWorker.execute {
+                val result = try {
+                    val b = bluetooth.verifiedBinder()
+                    if (b == null) null else {
+                        val connected = transact(b, Q8Protocol.BT_DESCRIPTOR, Q8Protocol.BT_IS_AVRCP_CONNECTED, intArrayOf()) { it.readInt() != 0 }
+                        val playing = connected && transact(b, Q8Protocol.BT_DESCRIPTOR, Q8Protocol.BT_IS_PLAYING, intArrayOf()) { it.readInt() != 0 }
+                        val queried = connected && requestMetadata && runCatching {
+                            transact(b, Q8Protocol.BT_DESCRIPTOR, Q8Protocol.BT_QUERY_ID3, intArrayOf()) { Unit }
+                        }.isSuccess
+                        BluetoothStatus(connected, playing, queried)
+                    }
+                } catch (_: Exception) { null }
+                handler.post { if (!closed) done(result) }
+            }
+        } catch (_: RejectedExecutionException) { done(null) }
+    }
+
     enum class MediaResult { SENT, NO_CONNECTION, NOT_AVAILABLE, REJECTED, ERROR, BUSY }
 
     private fun submit(task: () -> Unit): Boolean {
@@ -226,5 +254,6 @@ internal class Q8MediaBridge(context: Context) {
         settings.disconnect()
         handler.removeCallbacksAndMessages(null)
         worker.shutdownNow()
+        metadataWorker.shutdownNow()
     }
 }
