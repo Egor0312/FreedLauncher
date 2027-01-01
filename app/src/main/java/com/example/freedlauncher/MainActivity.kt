@@ -305,9 +305,11 @@ class MainActivity : AppCompatActivity(), LocationListener {
         compactLayout = heightDp < 520f
         val edge = if (compactLayout) 12 else 24
         val topBar = findViewById<LinearLayout>(R.id.topBar)
-        topBar.setPaddingRelative(0, dp(if (compactLayout) 6 else 14), dp(edge), 0)
-        findViewById<TextClock>(R.id.timeClock).textSize = if (compactLayout) 36f else 52f
-        findViewById<TextClock>(R.id.dateClock).textSize = if (compactLayout) 14f else 17f
+        topBar.layoutParams = (topBar.layoutParams as RelativeLayout.LayoutParams).apply {
+            topMargin = dp(if (compactLayout) 4 else 8)
+        }
+        findViewById<TextClock>(R.id.timeClock).textSize = if (compactLayout) 42f else 60f
+        findViewById<TextClock>(R.id.dateClock).textSize = if (compactLayout) 15f else 18f
         val allApps = findViewById<Button>(R.id.btnAllApps)
         allApps.setPadding(dp(edge), 0, dp(edge), 0)
         allApps.layoutParams = (allApps.layoutParams as RelativeLayout.LayoutParams).apply {
@@ -321,7 +323,8 @@ class MainActivity : AppCompatActivity(), LocationListener {
         controls.layoutParams = (controls.layoutParams as RelativeLayout.LayoutParams).apply {
             width = dp(if (compactLayout) 168 else 104)
             marginEnd = dp(edge)
-            topMargin = dp(if (compactLayout) 4 else 10)
+            // Keep the right controls at their previous height, independent of the moved clock.
+            topMargin = dp(if (compactLayout) 10 else 30)
             bottomMargin = dp(if (compactLayout) 4 else 16)
         }
         val matchParent = ViewGroup.LayoutParams.MATCH_PARENT
