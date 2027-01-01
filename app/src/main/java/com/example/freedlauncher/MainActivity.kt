@@ -34,7 +34,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
 
     companion object {
         private const val TAG = "FreedLauncher"
-        private const val CARD_COUNT = 6
+        private const val CARD_COUNT = 5
         private const val REQUEST_LOCATION_PERMISSION = 100
         private const val WEATHER_REFRESH_MS = 30 * 60 * 1000L
         private const val WEATHER_RETRY_MS = 5 * 60 * 1000L
@@ -65,6 +65,9 @@ class MainActivity : AppCompatActivity(), LocationListener {
     private var layoutWidthDp = 0f
     private var layoutHeightDp = 0f
     private var compactLayout = false
+    private val controlsWidthDp get() = if (compactLayout) 96 else 128
+    private val controlsEdgeDp get() = if (compactLayout) 8 else 12
+    private val controlsGapDp get() = if (compactLayout) 8 else 12
 
     private val weatherRefresh = object : Runnable {
         override fun run() {
@@ -123,8 +126,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
         }
 
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        findViewById<LinearLayout>(R.id.volumePanel).background = cardBg()
-        findViewById<LinearLayout>(R.id.mediaPanel).background = cardBg()
+        findViewById<LinearLayout>(R.id.rightControls).background = cardBg()
 
         findViewById<Button>(R.id.btnVolUp).setOnClickListener {
             audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
@@ -298,50 +300,47 @@ class MainActivity : AppCompatActivity(), LocationListener {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
-    /** Keep the original desktop layout; put the two control groups beside each other on short screens. */
+    /** Keep the clock centered below All Apps and the six controls in a single full-height column. */
     private fun configureLayout(widthDp: Float, heightDp: Float) {
         layoutWidthDp = widthDp
         layoutHeightDp = heightDp
         compactLayout = heightDp < 520f
         val edge = if (compactLayout) 12 else 24
-        val topBar = findViewById<LinearLayout>(R.id.topBar)
-        topBar.layoutParams = (topBar.layoutParams as RelativeLayout.LayoutParams).apply {
-            topMargin = dp(if (compactLayout) 4 else 8)
-        }
-        findViewById<TextClock>(R.id.timeClock).textSize = if (compactLayout) 42f else 60f
-        findViewById<TextClock>(R.id.dateClock).textSize = if (compactLayout) 15f else 18f
-        val allApps = findViewById<Button>(R.id.btnAllApps)
-        allApps.setPadding(dp(edge), 0, dp(edge), 0)
-        allApps.layoutParams = (allApps.layoutParams as RelativeLayout.LayoutParams).apply {
+        val clockGroup = findViewById<LinearLayout>(R.id.clockGroup)
+        clockGroup.layoutParams = (clockGroup.layoutParams as RelativeLayout.LayoutParams).apply {
+            width = dp(minOf(if (compactLayout) 190 else 240,
+                (widthDp - controlsWidthDp - controlsEdgeDp - controlsGapDp - edge).toInt().coerceAtLeast(1)))
             marginStart = dp(edge)
             topMargin = dp(if (compactLayout) 12 else 24)
+        }
+        val topBar = findViewById<LinearLayout>(R.id.topBar)
+        topBar.layoutParams = (topBar.layoutParams as LinearLayout.LayoutParams).apply {
+            topMargin = dp(if (compactLayout) 4 else 8)
+        }
+        findViewById<TextClock>(R.id.timeClock).textSize = if (compactLayout) 48f else 68f
+        findViewById<TextClock>(R.id.dateClock).textSize = if (compactLayout) 15f else 18f
+        val allApps = findViewById<Button>(R.id.btnAllApps)
+        allApps.setPadding(dp(12), 0, dp(12), 0)
+        allApps.layoutParams = (allApps.layoutParams as LinearLayout.LayoutParams).apply {
             height = dp(if (compactLayout) 48 else 52)
         }
         bottomScroll.setPadding(dp(edge), 0, dp(edge), dp(edge))
+        bottomScroll.layoutParams = (bottomScroll.layoutParams as RelativeLayout.LayoutParams).apply {
+            marginEnd = dp(controlsGapDp)
+        }
         val controls = findViewById<LinearLayout>(R.id.rightControls)
-        controls.orientation = if (compactLayout) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
         controls.layoutParams = (controls.layoutParams as RelativeLayout.LayoutParams).apply {
-            width = dp(if (compactLayout) 168 else 104)
-            marginEnd = dp(edge)
-            // Keep the right controls at their previous height, independent of the moved clock.
-            topMargin = dp(if (compactLayout) 10 else 30)
-            bottomMargin = dp(if (compactLayout) 4 else 16)
+            width = dp(controlsWidthDp)
+            marginEnd = dp(controlsEdgeDp)
+            topMargin = dp(controlsEdgeDp)
+            bottomMargin = dp(controlsEdgeDp)
         }
-        val matchParent = ViewGroup.LayoutParams.MATCH_PARENT
-        val volumePanel = findViewById<LinearLayout>(R.id.volumePanel)
-        val mediaPanel = findViewById<LinearLayout>(R.id.mediaPanel)
-        if (compactLayout) {
-            volumePanel.layoutParams = LinearLayout.LayoutParams(0, matchParent, 1f).apply { marginEnd = dp(8) }
-            mediaPanel.layoutParams = LinearLayout.LayoutParams(0, matchParent, 1f)
-        } else {
-            volumePanel.layoutParams = LinearLayout.LayoutParams(matchParent, 0, 1f).apply { bottomMargin = dp(12) }
-            mediaPanel.layoutParams = LinearLayout.LayoutParams(matchParent, 0, 1f)
-        }
+        controls.setPadding(0, dp(if (compactLayout) 4 else 6), 0, dp(if (compactLayout) 4 else 6))
         for (id in intArrayOf(R.id.btnVolUp, R.id.btnVolDown)) {
-            findViewById<Button>(id).textSize = if (compactLayout) 26f else 34f
+            findViewById<Button>(id).textSize = if (compactLayout) 30f else 38f
         }
         for (id in intArrayOf(R.id.btnVolMute, R.id.btnPrevTrack, R.id.btnPlayPause, R.id.btnNextTrack)) {
-            findViewById<Button>(id).textSize = if (compactLayout) 20f else 24f
+            findViewById<Button>(id).textSize = if (compactLayout) 24f else 30f
         }
         renderCards()
     }
@@ -352,8 +351,9 @@ class MainActivity : AppCompatActivity(), LocationListener {
         val pm = packageManager
         val gap = if (compactLayout) 8 else 16
         val edge = if (compactLayout) 12 else 24
-        val cardWidth = ((layoutWidthDp - 2 * edge - (CARD_COUNT - 1) * gap) / CARD_COUNT)
-            .roundToInt().coerceIn(88, 190)
+        val dockWidth = layoutWidthDp - controlsWidthDp - controlsEdgeDp - controlsGapDp
+        val cardWidth = ((dockWidth - 2 * edge - (CARD_COUNT - 1) * gap) / CARD_COUNT)
+            .toInt().coerceIn(88, 240)
         val cardHeight = (layoutHeightDp * 0.21f).roundToInt().coerceIn(72, 145)
         val iconSize = (cardHeight * 0.52f).roundToInt().coerceIn(36, 76)
         val padding = if (compactLayout) 4 else 12
