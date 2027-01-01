@@ -2,6 +2,8 @@ package com.example.freedlauncher
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ComponentName
@@ -18,16 +20,17 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
-import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AlertDialog
 import androidx.core.app.ActivityCompat
 import java.text.Collator
 import java.util.concurrent.Executors
@@ -55,6 +58,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
     private lateinit var appDrawer: LinearLayout
     private lateinit var appGrid: GridView
     private lateinit var drawerBackCallback: OnBackPressedCallback
+    private lateinit var mediaControls: MediaControls
     private var drawerSlot: Int? = null
 
     private data class LauncherEntry(val component: ComponentName, val label: String, val info: ResolveInfo)
@@ -157,26 +161,19 @@ class MainActivity : AppCompatActivity(), LocationListener {
             }
         }
 
-        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        volumeControlStream = AudioManager.STREAM_MUSIC
+        mediaControls = MediaControls(this)
         findViewById<LinearLayout>(R.id.rightControls).background = cardBg()
 
-        findViewById<Button>(R.id.btnVolUp).setOnClickListener {
-            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+        findViewById<Button>(R.id.btnVolUp).setOnClickListener { mediaControls.volume(VolumeCommand.RAISE) }
+        findViewById<Button>(R.id.btnVolDown).setOnClickListener { mediaControls.volume(VolumeCommand.LOWER) }
+        findViewById<Button>(R.id.btnVolMute).setOnClickListener { mediaControls.volume(VolumeCommand.TOGGLE_MUTE) }
+        findViewById<Button>(R.id.btnPrevTrack).setOnClickListener { mediaControls.send(MediaCommand.PREVIOUS) }
+        findViewById<Button>(R.id.btnPlayPause).setOnClickListener { mediaControls.send(MediaCommand.PLAY_PAUSE) }
+        findViewById<Button>(R.id.btnNextTrack).setOnClickListener { mediaControls.send(MediaCommand.NEXT) }
+        for (id in intArrayOf(R.id.btnVolMute, R.id.btnPlayPause)) {
+            findViewById<Button>(id).setOnLongClickListener { showMediaDiagnostics(); true }
         }
-        findViewById<Button>(R.id.btnVolDown).setOnClickListener {
-            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
-        }
-        findViewById<Button>(R.id.btnVolMute).setOnClickListener {
-            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
-        }
-
-        fun sendMediaKey(keyCode: Int) {
-            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
-        }
-        findViewById<Button>(R.id.btnPrevTrack).setOnClickListener { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }
-        findViewById<Button>(R.id.btnPlayPause).setOnClickListener { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
-        findViewById<Button>(R.id.btnNextTrack).setOnClickListener { sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }
         btnAllApps.setOnClickListener { showAppDrawer() }
 
         val config = resources.configuration
@@ -236,6 +233,7 @@ class MainActivity : AppCompatActivity(), LocationListener {
     }
 
     override fun onDestroy() {
+        if (::mediaControls.isInitialized) mediaControls.close()
         weatherExecutor.shutdownNow()
         weatherHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
@@ -333,6 +331,62 @@ class MainActivity : AppCompatActivity(), LocationListener {
                 }
             }
         }
+    }
+
+    /** Open only on deliberate long press; no permission prompt while driving. */
+    private fun showMediaDiagnostics() {
+        fun report() = mediaControls.diagnostics(rootLayout.width, rootLayout.height, resources.displayMetrics.densityDpi)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+        }
+        content.addView(TextView(this).apply {
+            text = "Проверяйте на стоянке. Для прямого управления Яндекс Музыкой и другими плеерами разрешите доступ к уведомлениям Freed Launcher. " +
+                "Лаунчер использует его только для поиска медиасессий и не читает содержимое уведомлений. " +
+                "Если громкость Android меняется, но звук не меняется, возможно, усилитель управляется отдельно прошивкой Q8."
+            textSize = 14f
+        })
+        content.addView(RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+            for (mode in VolumeMode.values()) {
+                val option = RadioButton(this@MainActivity).apply {
+                    id = View.generateViewId()
+                    text = mode.label
+                    tag = mode
+                }
+                addView(option)
+                if (mediaControls.volumeMode == mode) check(option.id)
+            }
+            setOnCheckedChangeListener { group, checkedId ->
+                (group.findViewById<RadioButton>(checkedId)?.tag as? VolumeMode)?.let { mediaControls.volumeMode = it }
+            }
+        })
+        content.addView(TextView(this).apply {
+            text = report()
+            textSize = 13f
+            setTextIsSelectable(true)
+            setPadding(0, dp(8), 0, 0)
+        })
+        val scroll = ScrollView(this).apply { addView(content) }
+        AlertDialog.Builder(this)
+            .setTitle("Звук и совместимость Q8")
+            .setView(scroll)
+            .setPositiveButton("Доступ к музыке") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                } catch (_: ActivityNotFoundException) {
+                    Toast.makeText(this, "Настройка доступа отсутствует в прошивке Q8", Toast.LENGTH_LONG).show()
+                } catch (_: SecurityException) {
+                    Toast.makeText(this, "Прошивка Q8 не разрешает открыть настройку доступа", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNeutralButton("Копировать") { _, _ ->
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Freed Launcher: диагностика", report()))
+                Toast.makeText(this, "Отчёт скопирован", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Закрыть", null)
+            .show()
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()

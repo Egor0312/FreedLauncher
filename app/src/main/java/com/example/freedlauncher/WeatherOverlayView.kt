@@ -16,6 +16,7 @@ class WeatherOverlayView @JvmOverloads constructor(
     private val particles = mutableListOf<Particle>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var lastFrameNanos = 0L
+    private var sunGradient: RadialGradient? = null
 
     private data class Particle(var x: Float, var y: Float, val speedY: Float, val speedX: Float, val size: Float, val alpha: Int)
 
@@ -30,6 +31,8 @@ class WeatherOverlayView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        sunGradient = if (w > 0 && h > 0) RadialGradient(w * 0.85f, h * 0.15f, w * 0.5f,
+            Color.argb(65, 255, 215, 130), Color.TRANSPARENT, Shader.TileMode.CLAMP) else null
         initParticles()
     }
 
@@ -67,7 +70,7 @@ class WeatherOverlayView @JvmOverloads constructor(
             WeatherType.CLEAR -> {
                 if (isDay) {
                     paint.alpha = 255
-                    paint.shader = RadialGradient(w * 0.85f, h * 0.15f, w * 0.5f, Color.argb(65, 255, 215, 130), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+                    paint.shader = sunGradient
                     canvas.drawRect(0f, 0f, w, h, paint)
                     paint.shader = null
                 }
@@ -93,7 +96,8 @@ class WeatherOverlayView @JvmOverloads constructor(
                     p.y += p.speedY * frameScale
                     if (p.y > h || p.x < -p.size || p.x > w + p.size) particles[i] = createParticle(false)
                 }
-                if (isShown && windowVisibility == VISIBLE) postInvalidateOnAnimation()
+                // Keep the low-power head unit responsive; movement is still elapsed-time based.
+                if (isShown && windowVisibility == VISIBLE) postInvalidateDelayed(33L)
             }
         }
     }
